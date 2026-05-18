@@ -98,6 +98,15 @@ def _setter_kernelopts(self, prop, value):
     return value
 
 
+def setter_allowed_reboots(self, prop, value):
+    value = int(value)
+    if value < -1:
+        raise qubes.exc.QubesPropertyValueError(
+            self, prop, value, "{!s} must be above -1:".format(prop)
+        )
+    return value
+
+
 def _setter_positive_int(self, prop, value):
     """Helper for setting a positive int. Checks that the int is > 0"""
     # pylint: disable=unused-argument
@@ -970,6 +979,27 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             dom0 boot.""",
     )
 
+    allowed_reboots = qubes.property(
+        "allowed_reboots",
+        load_stage=4,
+        type=int,
+        setter=setter_allowed_reboots,
+        default=default_with_template(
+            "allowed_reboots",
+            lambda self: self.app.default_allowed_reboots,
+            active=True,
+        ),
+        doc="Number of reboot requests that can be acknowledged",
+    )
+
+    allowed_reboots_counter = qubes.property(
+        "allowed_reboots_counter",
+        type=int,
+        clone=False,
+        default=0,
+        doc="""How many reboots happened since last shutdown""",
+    )
+
     include_in_backups = qubes.property(
         "include_in_backups",
         default=True,
@@ -1257,6 +1287,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         self._domain_stopped_lock = asyncio.Lock()
 
         self.skip_unpause_event = None
+        self._start_requested = False
 
         if xml is None:
             # we are creating new VM and attributes came through kwargs
@@ -1850,11 +1881,9 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             # ignore this event - already triggered by subsequent start()
             # or libvirt reconnect
             return
-
         self._domain_stopped_event_received = True
-        self._domain_stopped_future = asyncio.ensure_future(
-            self._domain_stopped_coro()
-        )
+
+        asyncio.ensure_future(self._domain_stopped_coro())
 
     async def _domain_stopped_coro(self):
         async with self._domain_stopped_lock:
@@ -1872,10 +1901,43 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             try:
                 await self.fire_event_async("domain-stopped")
                 await self.fire_event_async("domain-shutdown")
+                self._check_reboot_counter()
+                if self._start_requested:
+                    self._start_requested = False
+                    self.log.info("Starting domain after domain stop")
+                    asyncio.ensure_future(self.start())
+                else:
+                    del self.allowed_reboots_counter
                 self.end_lifecycle_waiter(event="STOPPED")
             except Exception as e:
                 self.end_lifecycle_waiter(event="STOPPED", exc=e)
                 raise
+
+    def _check_and_increment_reboot_counter(self) -> None:
+        """
+        Check if qube is allowed to reboot. If positive, increment counter and
+        set ``_start_requested`` to truthy.
+
+        Unsafe to be called multiple times, as it doesn't only check the
+        counter, but also increments it, so call it only when necessary.
+        """
+        if not self.allowed_reboots:
+            return
+        if (
+            self.allowed_reboots != -1
+            and self.allowed_reboots_counter + 1 > self.allowed_reboots
+        ):
+            self.log.warning(
+                "Skipping reboot as 'allowed_reboots_counter' (%d) exceeded "
+                "'allowed_reboots' (%d)",
+                self.allowed_reboots_counter + 1,
+                self.allowed_reboots,
+            )
+            if not self.property_is_default("allowed_reboots_counter"):
+                del self.allowed_reboots_counter
+            return
+        self.allowed_reboots_counter += 1
+        self._start_requested = True
 
     @qubes.events.handler("domain-stopped")
     async def on_domain_stopped(self, _event, **_kwargs):

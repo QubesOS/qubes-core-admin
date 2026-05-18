@@ -614,6 +614,28 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         vm = self.get_vm()
         self._test_generic_bool_property(vm, "include_in_backups", True)
 
+    def test_230_allowed_reboots(self):
+        vm = self.get_vm()
+        vm.template = self.get_vm()
+
+        self.assertPropertyDefaultValue(vm, "allowed_reboots", 0)
+        self.assertPropertyValue(vm, "allowed_reboots", -1, -1, "-1")
+        self.assertPropertyValue(vm, "allowed_reboots", 0, 0, "0")
+        self.assertPropertyValue(vm, "allowed_reboots", 3, 3, "3")
+        self.assertPropertyValue(vm, "allowed_reboots", 3, 3, "3")
+
+        del vm.allowed_reboots
+        self.assertPropertyDefaultValue(vm, "allowed_reboots", 0)
+        self.assertPropertyValue(vm, "allowed_reboots", "-1", -1, "-1")
+        self.assertPropertyValue(vm, "allowed_reboots", "0", 0, "0")
+        self.assertPropertyValue(vm, "allowed_reboots", "3", 3, "3")
+
+    def test_231_allowed_reboots_invalid(self):
+        vm = self.get_vm()
+        self.assertPropertyInvalidValue(vm, "allowed_reboots", -2)
+        self.assertPropertyInvalidValue(vm, "allowed_reboots", "-2")
+        self.assertPropertyInvalidValue(vm, "allowed_reboots", "")
+
     @unittest.mock.patch("qubes.config.qubes_base_dir", "/tmp/qubes-test")
     def test_250_kernel(self):
         for kver in ("dummy", "dummy2", "pvgrub2", "pvgrub2-pvh"):
