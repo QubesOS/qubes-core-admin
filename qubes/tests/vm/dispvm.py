@@ -1228,3 +1228,47 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
         self.appvm_alt.template_for_dispvms = True
         dispvm.default_dispvm = self.appvm_alt
         dispvm.management_dispvm = self.appvm_alt
+
+    @mock.patch("os.symlink")
+    @mock.patch("os.makedirs")
+    @mock.patch("qubes.storage.Storage")
+    @mock.patch("qubes.vm.qubesvm.QubesVM.restart")
+    def test_040_restart(
+        self, mock_restart, mock_storage, mock_makedirs, mock_symlink
+    ):
+        # pylint: disable=unused-argument
+        mock_storage.return_value.create.side_effect = self.mock_coro
+        self.appvm.template_for_dispvms = True
+        orig_getitem = self.app.domains.__getitem__
+        with mock.patch.object(
+            self.app, "domains", wraps=self.app.domains
+        ) as mock_domains:
+            mock_domains.configure_mock(
+                **{
+                    "get_new_unused_dispid": mock.Mock(return_value=42),
+                    "__getitem__.side_effect": orig_getitem,
+                }
+            )
+            dispvm = self.loop.run_until_complete(
+                qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+            )
+            mock_domains.get_new_unused_dispid.assert_called_once_with()
+        self.assertEqual(dispvm.auto_cleanup, True)
+
+        with self.assertRaises(qubes.exc.QubesException):
+            self.loop.run_until_complete(dispvm.restart())
+            mock_restart.assert_not_called()
+
+        dispvm.auto_cleanup = False
+
+        mock_restart.reset_mock()
+        self.loop.run_until_complete(dispvm.restart())
+        mock_restart.assert_called_once_with()
+
+        mock_restart.reset_mock()
+        self.loop.run_until_complete(dispvm.restart(kill=False))
+        mock_restart.assert_called_once_with(kill=False)
+
+        mock_restart.reset_mock()
+        self.loop.run_until_complete(dispvm.restart(force=True))
+        mock_restart.assert_called_once_with(force=True)

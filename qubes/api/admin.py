@@ -1287,6 +1287,29 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         await self.dest.shutdown(force=force, wait=wait)
 
     @qubes.api.method(
+        "admin.vm.Restart",
+        wants_arg=None,
+        wants_payload=False,
+        dest_adminvm=None,
+        scope="local",
+        execute=True,
+    )
+    async def vm_restart(self):
+        allowed_args = ["force", "kill"]
+        self.enforce(
+            not self.arg or self.arg in allowed_args,
+            reason="Argument must match: " + ", ".join(allowed_args),
+        )
+        kill = False
+        force = False
+        if self.arg == "kill":
+            kill = True
+        elif self.arg == "force":
+            force = True
+        self.fire_event_for_permission(force=force, kill=kill)
+        await self.dest.restart(force=force, kill=kill)
+
+    @qubes.api.method(
         "admin.vm.Pause",
         wants_arg=False,
         wants_payload=False,
