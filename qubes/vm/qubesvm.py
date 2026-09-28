@@ -2042,14 +2042,17 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 return await self.kill()
 
             self._power_state = "Halting"
+            action = "shutdown"
+            if self._start_requested:
+                action = "reboot"
             # Some libvirt actions have a global lock on a domain, blocking
             # a lot of libvirt operations and even qubesd. When possible to
             # act without it, do so to avoid the whole qubesd hanging.
             if self.app.vmm.is_xen:
-                command = ["xl", "shutdown", "-F", self.name]
+                command = ["xl", action, "-F", self.name]
             else:
                 uri = self.app.vmm.libvirt_conn_uri
-                command = ["virsh", "-c", uri, "shutdown", self.name]
+                command = ["virsh", "-c", uri, action, self.name]
             if wait and timeout is None:
                 timeout = self.shutdown_timeout
             try:
@@ -2076,7 +2079,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 self.log.error(
                     "Attempted {!s} with subprocess but exited with "
                     "error code: {!s}: {!r}".format(
-                        "shutdown",
+                        action,
                         e.returncode,
                         qubes.utils.sanitize_stderr_for_log(e.output),
                     )
@@ -2113,6 +2116,8 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             raise qubes.exc.QubesVMNotStartedError(self)
 
         self._power_state = "Halting"
+        if self._start_requested:
+            await self.save_mem()
         try:
             async with self.change_libvirt_state(event="STOPPED"):
                 self.libvirt_domain.destroy()
@@ -2125,6 +2130,32 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             self._power_state = None
             raise
         self.log.info("Complete kill")
+
+    async def restart(self, force=False, timeout=None, kill=False, start=False):
+        """Restart (reboot) domain.
+
+        We cannot call the virDomain "reboot" action as it allows the domain to
+        disrespect it, and clients might want to ``kill`` the domain instead of
+        waiting for ``shutdown``.
+        """
+        self.log.info("Begin restarting")
+        self._start_requested = True
+        try:
+            if kill:
+                await self.kill()
+            else:
+                await self.shutdown(wait=True, force=force, timeout=timeout)
+        except qubes.exc.QubesVMNotStartedError:
+            self._start_requested = False
+            if not start:
+                raise
+            self.log.info("Starting domain from restart method")
+            await self.start()
+        except Exception:  # pylint: disable=broad-exception-caught
+            self._start_requested = False
+            raise
+        else:
+            await self.start()
 
     async def suspend(self):
         """Suspend (pause) domain.
