@@ -1561,6 +1561,45 @@ netvm default=True type=vm \n"""
             self.call_mgmt_func(b"admin.vm.Shutdown", b"test-vm1", b"forcewait")
         func_mock.assert_not_called()
 
+    def test_235_restart(self):
+        func_mock = unittest.mock.Mock()
+
+        async def coroutine_mock(*args, **kwargs):
+            return func_mock(*args, **kwargs)
+
+        self.vm.restart = coroutine_mock
+        params_prefix = [b"admin.vm.Restart", b"test-vm1"]
+        arg_param_pairs = (
+            (None, {"force": False, "kill": False, "start": False}),
+            (b"", {"force": False, "kill": False, "start": False}),
+            (b"kill", {"force": False, "kill": True, "start": False}),
+            (b"force", {"force": True, "kill": False, "start": False}),
+            (b"start", {"force": False, "kill": False, "start": True}),
+            (b"start+force", {"force": True, "kill": False, "start": True}),
+            (b"kill+start", {"force": False, "kill": True, "start": True}),
+        )
+        bad_args = [b"start+forc", b"start force"]
+
+        for pair in arg_param_pairs:
+            with self.subTest(params=pair):
+                func_mock.reset_mock()
+                final_params = params_prefix.copy()
+                if pair[0] is not None:
+                    final_params.append(pair[0])
+                value = self.call_mgmt_func(*final_params)
+                self.assertIsNone(value)
+                func_mock.assert_called_once_with(**pair[1])
+
+        for bad_arg in bad_args:
+            with self.subTest(params=bad_arg):
+                func_mock.reset_mock()
+                final_params = params_prefix.copy()
+                if bad_arg is not None:
+                    final_params.append(bad_arg)
+                with self.assertRaises(qubes.exc.ProtocolError):
+                    self.call_mgmt_func(*final_params)
+                func_mock.assert_not_called()
+
     def test_240_pause(self):
         func_mock = unittest.mock.Mock()
 
