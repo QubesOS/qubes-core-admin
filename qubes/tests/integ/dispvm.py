@@ -1357,8 +1357,16 @@ class TC_21_DispVM_Preload(DispVMHelpersMixin, qubes.tests.SystemTestCase):
             auto_cleanup=False,
             name=self.make_vm_name("named-disp"),
         )
+        halted_dispvm = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            template=self.disp_base,
+            auto_cleanup=False,
+            name=self.make_vm_name("named-disp-halted"),
+        )
         assert isinstance(dispvm, qubes.vm.dispvm.DispVM)
+        assert isinstance(halted_dispvm, qubes.vm.dispvm.DispVM)
         await dispvm.create_on_disk()
+        await halted_dispvm.create_on_disk()
         await dispvm.start()
         await defer_tpl(test_case=self, qube=self.disp_base)
 
@@ -1413,6 +1421,40 @@ class TC_21_DispVM_Preload(DispVMHelpersMixin, qubes.tests.SystemTestCase):
         assert isinstance(dispvm, qubes.vm.dispvm.DispVM)
         await dispvm.create_on_disk()
         await defer_tpl(test_case=self, qube=dispvm)
+
+    def test_004_defer_tpl_of_disp_with_std_tpl_and_running_disp(self):
+        """Test deferred template of disposable with standalone as template
+        and a running disposable."""
+        self.loop.run_until_complete(
+            self._test_004_defer_tpl_of_disp_with_std_tpl_and_running_disp()
+        )
+
+    async def _test_004_defer_tpl_of_disp_with_std_tpl_and_running_disp(self):
+        standalone_disposable_template = self.app.add_new_vm(
+            qubes.vm.standalonevm.StandaloneVM,
+            name=self.make_vm_name("std-dvm"),
+            label="red",
+            template_for_dispvms=True,
+        )
+        await standalone_disposable_template.create_on_disk()
+        dispvm = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            template=self.disp_base,
+            auto_cleanup=False,
+            name=self.make_vm_name("named-disp"),
+        )
+        halted_dispvm = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            template=self.disp_base,
+            auto_cleanup=False,
+            name=self.make_vm_name("named-disp-halted"),
+        )
+        assert isinstance(dispvm, qubes.vm.dispvm.DispVM)
+        assert isinstance(halted_dispvm, qubes.vm.dispvm.DispVM)
+        await dispvm.create_on_disk()
+        await dispvm.start()
+        await halted_dispvm.create_on_disk()
+        await defer_tpl(test_case=self, qube=self.disp_base)
 
     def test_011_preload_reject_max(self):
         """Test preloading when max has been reached"""
