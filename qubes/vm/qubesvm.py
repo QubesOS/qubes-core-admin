@@ -1598,7 +1598,8 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                     "domain-pre-spawn", pre_event=True, start_guid=start_guid
                 )
 
-                self.libvirt_define()
+                async with self.change_libvirt_state(event="DEFINED"):
+                    self.libvirt_define()
 
                 async with self.change_libvirt_state(event="STARTED"):
                     self.libvirt_domain.createWithFlags(
