@@ -28,7 +28,7 @@ import qubes.events
 import qubes.vm
 
 import qubes.tests
-from qubes.device_protocol import Port
+from qubes.device_protocol import Port, VirtualDevice
 
 
 class TestVMM(object):
@@ -123,7 +123,7 @@ class TC_10_LocalVM(qubes.tests.QubesTestCase):
 
         self.assertTrue(
             list(vm.devices["pci"].get_assigned_devices())[0].matches(
-                qubes.ext.pci.PCIDevice(Port(vm, "00_11.2", "pci"))
+                VirtualDevice(Port(vm, "00_11.2", "pci"))
             )
         )
 
