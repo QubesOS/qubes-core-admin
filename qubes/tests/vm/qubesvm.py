@@ -3132,6 +3132,18 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
                 with self.assertRaises(qubes.exc.QubesVMShutdownTimeoutError):
                     self.loop.run_until_complete(vm.shutdown())
 
+            mock_async_sub.reset_mock()
+            with self.subTest("skip-fail-domain-halted"):
+                mock_proc.communicate.return_value = (
+                    b"Oh no (xen-fail-and-halt)",
+                    None,
+                )
+                mock_proc.returncode = 1
+                orig_is_halted = vm.is_halted
+                vm.is_halted = unittest.mock.Mock(side_effect=[False, True])
+                self.loop.run_until_complete(vm.shutdown())
+                vm.is_halted = orig_is_halted
+
     @unittest.mock.patch("asyncio.create_subprocess_exec")
     def test_700_run_service(self, mock_subprocess):
         start_mock = unittest.mock.AsyncMock()

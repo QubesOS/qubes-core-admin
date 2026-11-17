@@ -2006,30 +2006,44 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 return None
             raise qubes.exc.QubesVMNotStartedError(self)
 
-        old_power_state = self._power_state
         try:
             await self.fire_event_async(
                 "domain-pre-shutdown", pre_event=True, force=force
             )
+        except Exception as ex:
+            if not isinstance(ex, qubes.exc.QubesVMInUseError):
+                self._is_running = None
+                self._power_state = None
+            await self.fire_event_async(
+                "domain-shutdown-failed", reason=str(ex)
+            )
+            raise
 
+        try:
             is_preload = getattr(self, "is_preload", False)
             if self.is_paused() and not force and not is_preload:
                 raise qubes.exc.QubesVMNotRunningError(self)
-
             if self.is_paused():
                 return await self.kill()
+        except Exception as ex:
+            await self.fire_event_async(
+                "domain-shutdown-failed", reason=str(ex)
+            )
+            raise
 
+        # Some libvirt actions have a global lock on a domain, blocking
+        # a lot of libvirt operations and even qubesd. When possible to
+        # act without it, do so to avoid the whole qubesd hanging.
+        if self.app.vmm.is_xen:
+            command = ["xl", "shutdown", "-F", self.name]
+        else:
+            uri = self.app.vmm.libvirt_conn_uri
+            command = ["virsh", "-c", uri, "shutdown", self.name]
+        if wait and timeout is None:
+            timeout = self.shutdown_timeout
+
+        try:
             self._power_state = "Halting"
-            # Some libvirt actions have a global lock on a domain, blocking
-            # a lot of libvirt operations and even qubesd. When possible to
-            # act without it, do so to avoid the whole qubesd hanging.
-            if self.app.vmm.is_xen:
-                command = ["xl", "shutdown", "-F", self.name]
-            else:
-                uri = self.app.vmm.libvirt_conn_uri
-                command = ["virsh", "-c", uri, "shutdown", self.name]
-            if wait and timeout is None:
-                timeout = self.shutdown_timeout
             try:
                 async with self.change_libvirt_state(
                     event="STOPPED", wait=wait, timeout=timeout
@@ -2060,13 +2074,14 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                     )
                 )
                 raise qubes.exc.QubesVMShutdownTimeoutError(self)
-
-        except Exception as ex:
-            self._power_state = old_power_state
-            await self.fire_event_async(
-                "domain-shutdown-failed", reason=str(ex)
-            )
-            raise
+        except Exception as ex:  # pylint: disable=broad-exception-caught
+            self._is_running = None
+            self._power_state = None
+            if not self.is_halted():
+                await self.fire_event_async(
+                    "domain-shutdown-failed", reason=str(ex)
+                )
+                raise
 
         self.log.info("Completed shutdown")
         return self
@@ -2799,7 +2814,8 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         """
         self.log.info(
             "Setting initial power state to %s (running=%s)",
-            power_state, is_running
+            power_state,
+            is_running,
         )
         self._is_running = is_running
         self._power_state = power_state

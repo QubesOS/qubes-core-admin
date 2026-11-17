@@ -175,7 +175,7 @@ class QubesVMNotHaltedError(QubesVMError):
         )
 
 
-class QubesVMShutdownTimeoutError(QubesVMError):
+class QubesVMShutdownTimeoutError(QubesVMError, TimeoutError):
     """Domain shutdown timed out."""
 
     def __init__(self, vm, msg=None):
