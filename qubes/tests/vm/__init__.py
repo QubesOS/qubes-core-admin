@@ -40,7 +40,7 @@ class TestVMM(object):
 
             raise libvirt.libvirtError("phony error")
         else:
-            vm_mock = self.libvirt_mock.lookupByUUID.return_value
+            vm_mock = self.libvirt_mock.lookupByUUIDString.return_value
             vm_mock.isActive.return_value = False
             return self.libvirt_mock
 
