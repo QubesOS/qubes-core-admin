@@ -597,8 +597,11 @@ class QubesTestCase(unittest.TestCase):
                 pass
 
         # do not keep leaked object references in locals()
-        leaked = bool(leaked)
-        assert not leaked
+        if leaked:
+            details = ", ".join(
+                f"<{type(obj).__name__} at 0x{id(obj):x}>" for obj in leaked
+            )
+            raise AssertionError("Leaked: %s" % details)
 
     def cleanup_loop(self):
         """Check if the loop is empty"""
