@@ -94,16 +94,32 @@ tests with coverage. It takes pytest options, for example
 
 In dom0, the tests are installed with the package. Give pytest the names of
 the test modules to run, with ``--pyargs`` so that it takes module names
-instead of file paths. Stop qubesd first: system tests refuse to run while it
-runs, unless ``QUBES_TEST_ALLOW_RUNNING_ALONG_QUBESD=1`` is set::
+instead of file paths::
 
-   sudo systemctl stop qubesd
    sudo -E python3 -m pytest -v --pyargs qubes.tests.integ.basic
-   sudo systemctl start qubesd
 
-To stop a run, press Ctrl-C. pytest finishes the current test and its
-cleanup, then stops. Press Ctrl-C again to interrupt the current test at
-once.
+Most integration tests run their own qubesd, others use the system one. In
+dom0, pytest runs the tests using the system qubesd first, stops it before
+the first test running its own, and puts it back as it was at the end, also
+on Ctrl-C or SIGTERM.
+
+To use the system qubesd, a test requests the ``admin_app`` or ``make_vm``
+fixture. pytest then runs it while qubesd runs. A test cannot use these
+fixtures together with ``private_qubesd``. After the test, every DispVM
+started during it is removed, also the ones you start by hand: do not use
+the system while the tests run.
+
+When a test using the system qubesd fails, qubesd's own errors are not in
+the pytest report: read them with ``journalctl -u qubesd``.
+
+To stop a run, press Ctrl-C or send SIGTERM. pytest finishes the current
+test and its cleanup, then stops. Press Ctrl-C again to interrupt the current
+test at once. Its cleanup may then not run, and test qubes may be left
+behind.
+
+At the end of the run, pytest starts or stops the system qubesd again, to
+leave it as it was before the run. Ctrl-C and SIGTERM are ignored during
+this step, so that qubesd is not left stopped.
 
 Native pytest tests
 ^^^^^^^^^^^^^^^^^^^
@@ -175,8 +191,24 @@ is written as a native pytest test like this::
 - Test qubes (named with the ``test-inst-`` prefix) are removed automatically
   after the test.
 - ``private_qubesd`` is :py:class:`qubes.tests.SystemTestCase` as a fixture:
-  qubesd runs inside the test process, on a copy of :file:`qubes.xml`. As with
-  that class, the system qubesd must be stopped first.
+  qubesd runs inside the test process, on a copy of :file:`qubes.xml`. Use it
+  for tests that need qubesd internals.
+- Other tests use the system qubesd through the Admin API, with the
+  ``admin_app`` and ``make_vm`` fixtures of :py:mod:`qubesadmin.tests.integ`
+  (``qubes.tests.integ.misc`` for example). They are skipped outside dom0.
+
+  - ``await make_vm(name, template=..., **properties)`` creates a qube named
+    with the ``test-inst-`` prefix. It is removed after the test, and so are
+    the DispVMs started during the test.
+  - The global properties of the system (the settings of ``qubes-prefs``:
+    default template, default netvm...) must be the same after the test as
+    before it. A test that changed one fails, and the value is set back. Give
+    the template and the netvm to the test's own qubes instead of changing a
+    default.
+  - Starting a test qube can also start other qubes, its netvm for example.
+    They keep running after the test. Features set on dom0 are not restored
+    either: a test that changes them must undo them itself.
+
 - An ``async def`` test fails after 900 seconds, or the time given by
   ``@pytest.mark.async_timeout(seconds)``. The setup and the teardown of
   each async fixture have the same 900 seconds limit. On slower machines,
