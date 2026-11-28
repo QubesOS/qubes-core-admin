@@ -949,3 +949,31 @@ def test_073_system_qube_names(
 """
     )
     assert qubes.tests.system_qube_names() == {"dom0", "test-inst-kept"}
+
+
+def test_074_has_failed_and_local_file(tmp_path: Path) -> None:
+    """has_failed() tells a fixture whether its test failed, and
+    create_local_file removes its files after the test"""
+    log = tmp_path / "log"
+    rc, out, _ = run_samples(
+        tmp_path,
+        f"""\
+        import pytest
+        import qubes.tests.plugin
+
+        @pytest.fixture
+        def record(request):
+            yield
+            with open({str(log)!r}, "a") as f:
+                f.write("%s\\n" % qubes.tests.plugin.has_failed(request))
+
+        def test_000(record, create_local_file):
+            create_local_file({str(tmp_path / "f")!r}, "x")
+
+        def test_001(record):
+            assert False
+        """,
+    )
+    assert rc == 1, out
+    assert log.read_text().split() == ["False", "True"], out
+    assert not (tmp_path / "f").exists()

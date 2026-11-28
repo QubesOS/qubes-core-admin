@@ -35,12 +35,17 @@ Loaded as a plugin by :file:`qubes/tests/conftest.py`:
   such tests in classes: the JUnit XML names them ``<class>_<template>``
 - ``private_qubesd`` runs a qubesd in the test process, on a copy of
   qubes.xml, like :py:class:`qubes.tests.SystemTestCase`
+- ``service_procs`` stops the processes a test leaves running,
+  ``create_local_file`` writes dom0 files removed after the test, and
+  :py:func:`has_failed` tells a function-scoped fixture whether its test
+  failed
 
 Test classes keep the ``TC_*`` names of the unittest-based tests (openQA
 reports them under those names) and set ``__test__ = True`` to be collected.
 """
 
 import asyncio
+import contextlib
 import functools
 import gc
 import inspect
@@ -59,7 +64,15 @@ from collections.abc import (
     Generator,
     Iterator,
 )
-from typing import Any, NotRequired, Protocol, TypedDict, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    NotRequired,
+    Protocol,
+    TypedDict,
+    TypeVar,
+    Union,
+)
 
 import pytest
 import pytest_asyncio
@@ -76,6 +89,9 @@ import qubes.vm
 from qubes import PropertyHolder, Qubes
 from qubes.vm.qubesvm import QubesVM
 from qubes.vm.templatevm import TemplateVM
+
+if TYPE_CHECKING:
+    from qubesadmin.tests.integ import AsyncProcess
 
 DEFAULT_TIMEOUT = 900
 LIBVIRT_DRAIN_TIMEOUT = 30
@@ -362,14 +378,26 @@ def pytest_runtest_call(
         item.obj = func
 
 
+# whether the setup or the call of a test failed
+_failed_key = pytest.StashKey[bool]()
+
+
+def has_failed(request: pytest.FixtureRequest) -> bool:
+    """Whether the test of a function-scoped fixture failed, for the cleanup of
+    the fixture"""
+    return request.node.stash.get(_failed_key, False)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(
     item: pytest.Item, call: pytest.CallInfo[None]
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Wait for Enter after a failed native test if QUBES_TEST_WAIT_ON_FAIL is
-    1.
+    """Record whether the setup or call of a test failed, and wait for Enter
+    after a failed native test if QUBES_TEST_WAIT_ON_FAIL is 1.
     """
     report = yield
+    if call.when in ("setup", "call") and report.failed:
+        item.stash[_failed_key] = True
     if (
         call.when == "call"
         and report.failed
@@ -594,6 +622,59 @@ def legacy_test_name(item: pytest.Function) -> str:
         parts.append(cls_name)
     parts.append(item.originalname)
     return ".".join(parts)
+
+
+class CreateLocalFile(Protocol):
+    """The function the create_local_file fixture gives"""
+
+    def __call__(
+        self, filename: str, content: str | bytes, mode: str = "w"
+    ) -> None:
+        """Write content to the dom0 file filename"""
+
+
+@pytest.fixture
+def create_local_file() -> Iterator[CreateLocalFile]:
+    """create_local_file(filename, content, mode="w") writes a dom0 file, which
+    is removed after the test"""
+    filenames = []
+
+    def create(filename: str, content: str | bytes, mode: str = "w") -> None:
+        encoding = None if "b" in mode else "utf-8"
+        with open(filename, mode, encoding=encoding) as file:
+            file.write(content)
+        filenames.append(filename)
+
+    yield create
+    for filename in filenames:
+        try:
+            os.unlink(filename)
+        except FileNotFoundError:
+            pass
+
+
+# a process in the service_procs list
+ServiceProc = Union[asyncio.subprocess.Process, "AsyncProcess"]
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def service_procs() -> AsyncIterator[list[ServiceProc]]:
+    """A list for the processes the test leaves running (asyncio ones or
+    :py:class:`qubesadmin.tests.integ.AsyncProcess`). They are terminated
+    after the test, and killed if they do not end."""
+    procs: list[ServiceProc] = []
+    yield procs
+    for proc in procs:
+        with contextlib.suppress(ProcessLookupError):
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.communicate(), timeout=10)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            # a child may still hold its pipes
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(proc.communicate(), timeout=10)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
