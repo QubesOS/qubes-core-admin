@@ -169,6 +169,15 @@ WARNINGS_AS_ERRORS = (
 )
 
 
+def runs_own_qubesd(item: pytest.Item) -> bool:
+    """Return whether item runs its own qubesd: a SystemTestCase test, or a
+    test using private_qubesd."""
+    cls = getattr(item, "cls", None)
+    if cls is not None and issubclass(cls, qubes.tests.SystemTestCase):
+        return True
+    return "private_qubesd" in getattr(item, "fixturenames", ())
+
+
 # trylast: run after pytest has removed the tests excluded by -k, -m and
 # --deselect, so that only the tests that will run are considered
 @pytest.hookimpl(trylast=True)
@@ -181,11 +190,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     is then opened once for the whole run.
     """
     global _needs_syslog
+    _needs_syslog = any(runs_own_qubesd(item) for item in items)
     for item in items:
         if _is_unittest(item):
             continue
-        if "private_qubesd" in getattr(item, "fixturenames", ()):
-            _needs_syslog = True
         marker = item.get_closest_marker("asyncio")
         if marker is not None:
             scope = marker.kwargs.get("loop_scope") or marker.kwargs.get(
