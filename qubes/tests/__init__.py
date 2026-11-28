@@ -1250,6 +1250,30 @@ async def create_remote_file(
     )
 
 
+async def wait_for_session(
+    vm: AnyVM, log: logging.Logger | None = None
+) -> None:
+    """Wait until the GUI session of a running VM is up. On a timeout, log its
+    .xsession-errors."""
+    timeout = vm.qrexec_timeout
+    try:
+        await asyncio.wait_for(
+            vm.run_service_for_stdio(
+                "qubes.WaitForSession", input=vm.default_user.encode()
+            ),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        # collect some more info
+        stdout, _ = await vm.run_for_stdio("cat .xsession-errors")
+        (log or logging.getLogger("qubes.tests")).error(
+            "VM {} xsession-errors on timeout: {}".format(
+                vm.name, stdout.decode()
+            )
+        )
+        raise
+
+
 def qrexec_policy(
     service: str,
     source: str | AnyVM,
@@ -1821,27 +1845,7 @@ class SystemTestCase(QubesTestCase):
         )
 
     async def wait_for_session(self, vm):
-        timeout = vm.qrexec_timeout
-        if getattr(vm, "template", None) and "whonix-w" in vm.template.name:
-            # first boot of whonix-ws takes more time because of /home
-            # initialization, including Tor Browser copying
-            timeout = vm.qrexec_timeout
-        try:
-            await asyncio.wait_for(
-                vm.run_service_for_stdio(
-                    "qubes.WaitForSession", input=vm.default_user.encode()
-                ),
-                timeout=timeout,
-            )
-        except asyncio.TimeoutError:
-            # collect some more info
-            stdout, _ = await vm.run_for_stdio("cat .xsession-errors")
-            self.log.error(
-                "VM {} xsession-errors on timeout: {}".format(
-                    vm.name, stdout.decode()
-                )
-            )
-            raise
+        await wait_for_session(vm, self.log)
 
     async def wait_for_whonix_time_sync(self, vm, timeout=60):
         """On Whonix, wait for sdwdate's first sync in a running VM, plus 5s.
