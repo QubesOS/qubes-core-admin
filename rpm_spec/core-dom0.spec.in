@@ -439,6 +439,7 @@ done
 %dir %{python3_sitelib}/qubes/tests/__pycache__
 %{python3_sitelib}/qubes/tests/__pycache__/*
 %{python3_sitelib}/qubes/tests/__init__.py
+%{python3_sitelib}/qubes/tests/conftest.py
 %{python3_sitelib}/qubes/tests/run.py
 %{python3_sitelib}/qubes/tests/extra.py
 
