@@ -48,6 +48,7 @@ import unittest
 import unittest.mock
 from collections.abc import Collection, Iterable
 from distutils import spawn
+from typing import TYPE_CHECKING, Union
 
 import gc
 import lxml.etree
@@ -74,6 +75,12 @@ import qubes.vm.templatevm
 from qubes import Qubes
 from qubes.log import Formatter
 from qubes.vm.qubesvm import QubesVM
+
+if TYPE_CHECKING:
+    from qubesadmin.tests.integ import AsyncVM
+
+# a qube of the test qubesd, or of the system one through the Admin API
+AnyVM = Union["QubesVM", "AsyncVM"]
 
 XMLPATH = "/var/lib/qubes/qubes-test.xml"
 CLASS_XMLPATH = "/var/lib/qubes/qubes-class-test.xml"
@@ -1090,6 +1097,145 @@ def remove_test_vm_leftovers(prefixes: Collection[str]) -> None:
         _remove_vm_disk_lvm(prefix)
 
 
+def create_bootable_iso() -> str:
+    """Create simple bootable ISO image and return its path. The caller removes
+    it.
+
+    Type 'halt' to it to terminate that VM.
+    """
+    output_fd, output_path = tempfile.mkstemp(".iso")
+    os.close(output_fd)
+    try:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            f = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.mkdir("os", mode=0o755, dir_fd=f)
+                os.mkdir("iso", mode=0o755, dir_fd=f)
+                os.mkdir("os/images", mode=0o755, dir_fd=f)
+                os.mkdir("os/EFI", mode=0o755, dir_fd=f)
+                os.mkdir("os/EFI/BOOT", mode=0o755, dir_fd=f)
+                with open(
+                    f"/proc/self/fd/{f}/os/images/boot_hybrid.img", "wb"
+                ) as v:
+                    subprocess.check_call(
+                        [
+                            "grub2-mkimage",
+                            "-O",
+                            "i386-pc-eltorito",
+                            "-d",
+                            "/usr/lib/grub/i386-pc",
+                            "-p",
+                            "/boot/grub2",
+                            "iso9660",
+                            "biosdisk",
+                            "halt",
+                        ],
+                        stdout=v,
+                    )
+                with open(
+                    f"/proc/self/fd/{f}/os/EFI/BOOT/BOOTX64.EFI", "wb"
+                ) as v:
+                    subprocess.check_call(
+                        [
+                            "grub2-mkimage",
+                            "-O",
+                            "x86_64-efi",
+                            "-d",
+                            "/usr/lib/grub/x86_64-efi",
+                            "-p",
+                            "/boot/grub2",
+                            "iso9660",
+                            "disk",
+                            "halt",
+                        ],
+                        stdout=v,
+                    )
+                graft_path = ".=" + os.path.join(tmp_dir, "os").replace(
+                    "\\", "\\\\"
+                ).replace("=", "\\=")
+                efiboot_img = os.path.join(tmp_dir, "os/images/efiboot.img")
+                subprocess.check_call(
+                    [
+                        "sudo",
+                        "mkefiboot",
+                        "--label=ANACONDA",
+                        os.path.join(tmp_dir, "os/EFI/BOOT"),
+                        efiboot_img,
+                    ]
+                )
+                subprocess.check_call(["sudo", "chmod", "-R", "go+rX", tmp_dir])
+                subprocess.check_call(
+                    [
+                        "xorrisofs",
+                        "-o",
+                        output_path,
+                        "--grub2-mbr",
+                        "os/images/boot_hybrid.img",
+                        "--mbr-force-bootable",
+                        "--gpt-iso-bootable",
+                        "-partition_offset",
+                        "16",
+                        "-append_partition",
+                        "2",
+                        "0xef",
+                        efiboot_img,
+                        "-iso_mbr_part_type",
+                        "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+                        "-appended_part_as_gpt",
+                        "-c",
+                        "boot.cat",
+                        "--boot-catalog-hide",
+                        "-eltorito-boot",
+                        "images/boot_hybrid.img",
+                        "-no-emul-boot",
+                        "-boot-load-size",
+                        "4",
+                        "-boot-info-table",
+                        "--grub2-boot-info",
+                        "-eltorito-alt-boot",
+                        "-e",
+                        "--interval:appended_partition_2:all::",
+                        "-no-emul-boot",
+                        "-graft-points",
+                        graft_path,
+                        "boot/grub2/i386-pc=/usr/lib/grub/i386-pc",
+                        "boot/grub2/x86_64-efi=/usr/lib/grub/x86_64-efi",
+                    ],
+                    cwd=tmp_dir,
+                )
+            finally:
+                os.close(f)
+    except BaseException:
+        os.unlink(output_path)
+        raise
+    return output_path
+
+
+async def create_remote_file(
+    vm: AnyVM, filename: str, content: str, mode: int = 0o755
+) -> None:
+    """Write content to a file in a running VM, as root"""
+    await vm.run_for_stdio(
+        "cat > {0}; chmod {1:o} {0}".format(shlex.quote(filename), mode),
+        user="root",
+        input=content.encode("utf-8"),
+    )
+
+
+def qrexec_policy(
+    service: str,
+    source: str | AnyVM,
+    destination: str | AnyVM,
+    allow: bool = True,
+    action: str | None = None,
+) -> "_QrexecPolicyContext":
+    """Context manager allowing qrexec calls while it is active, see
+    :py:meth:`SystemTestCase.qrexec_policy`"""
+    return _QrexecPolicyContext(
+        service, source, destination, allow=allow, action=action
+    )
+
+
 class SystemTestCase(QubesTestCase):
     """
     Mixin for integration tests. All the tests here should use self.app
@@ -1381,7 +1527,7 @@ class SystemTestCase(QubesTestCase):
         :return:
         """
 
-        return _QrexecPolicyContext(
+        return qrexec_policy(
             service, source, destination, allow=allow, action=action
         )
 
@@ -1627,110 +1773,13 @@ class SystemTestCase(QubesTestCase):
             subprocess.check_call(["sudo", "losetup", "-d", loopdev])
 
     def create_bootable_iso(self):
-        """Create simple bootable ISO image.
+        """Create simple bootable ISO image and return its path. The caller
+        removes it.
+
         Type 'halt' to it to terminate that VM.
         """
-        output_fd, output_path = tempfile.mkstemp(".iso")
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            f = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.mkdir("os", mode=0o755, dir_fd=f)
-                os.mkdir("iso", mode=0o755, dir_fd=f)
-                os.mkdir("os/images", mode=0o755, dir_fd=f)
-                os.mkdir("os/EFI", mode=0o755, dir_fd=f)
-                os.mkdir("os/EFI/BOOT", mode=0o755, dir_fd=f)
-                with open(
-                    f"/proc/self/fd/{f}/os/images/boot_hybrid.img", "wb"
-                ) as v:
-                    subprocess.check_call(
-                        [
-                            "grub2-mkimage",
-                            "-O",
-                            "i386-pc-eltorito",
-                            "-d",
-                            "/usr/lib/grub/i386-pc",
-                            "-p",
-                            "/boot/grub2",
-                            "iso9660",
-                            "biosdisk",
-                            "halt",
-                        ],
-                        stdout=v,
-                    )
-                with open(
-                    f"/proc/self/fd/{f}/os/EFI/BOOT/BOOTX64.EFI", "wb"
-                ) as v:
-                    subprocess.check_call(
-                        [
-                            "grub2-mkimage",
-                            "-O",
-                            "x86_64-efi",
-                            "-d",
-                            "/usr/lib/grub/x86_64-efi",
-                            "-p",
-                            "/boot/grub2",
-                            "iso9660",
-                            "disk",
-                            "halt",
-                        ],
-                        stdout=v,
-                    )
-                graft_path = ".=" + os.path.join(tmp_dir, "os").replace(
-                    "\\", "\\\\"
-                ).replace("=", "\\=")
-                efiboot_img = os.path.join(tmp_dir, "os/images/efiboot.img")
-                subprocess.check_call(
-                    [
-                        "sudo",
-                        "mkefiboot",
-                        "--label=ANACONDA",
-                        os.path.join(tmp_dir, "os/EFI/BOOT"),
-                        efiboot_img,
-                    ]
-                )
-                subprocess.check_call(["sudo", "chmod", "-R", "go+rX", tmp_dir])
-                subprocess.check_call(
-                    [
-                        "xorrisofs",
-                        "-o",
-                        output_path,
-                        "--grub2-mbr",
-                        "os/images/boot_hybrid.img",
-                        "--mbr-force-bootable",
-                        "--gpt-iso-bootable",
-                        "-partition_offset",
-                        "16",
-                        "-append_partition",
-                        "2",
-                        "0xef",
-                        efiboot_img,
-                        "-iso_mbr_part_type",
-                        "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
-                        "-appended_part_as_gpt",
-                        "-c",
-                        "boot.cat",
-                        "--boot-catalog-hide",
-                        "-eltorito-boot",
-                        "images/boot_hybrid.img",
-                        "-no-emul-boot",
-                        "-boot-load-size",
-                        "4",
-                        "-boot-info-table",
-                        "--grub2-boot-info",
-                        "-eltorito-alt-boot",
-                        "-e",
-                        "--interval:appended_partition_2:all::",
-                        "-no-emul-boot",
-                        "-graft-points",
-                        graft_path,
-                        "boot/grub2/i386-pc=/usr/lib/grub/i386-pc",
-                        "boot/grub2/x86_64-efi=/usr/lib/grub/x86_64-efi",
-                    ],
-                    cwd=tmp_dir,
-                )
-                self.addCleanup(os.unlink, output_path)
-            finally:
-                os.close(f)
+        output_path = create_bootable_iso()
+        self.addCleanup(os.unlink, output_path)
         return output_path
 
     def create_local_file(self, filename, content, mode="w"):
@@ -1740,13 +1789,7 @@ class SystemTestCase(QubesTestCase):
 
     def create_remote_file(self, vm, filename, content, mode=0o755):
         self.loop.run_until_complete(
-            vm.run_for_stdio(
-                "cat > {0}; chmod {1:o} {0}".format(
-                    shlex.quote(filename), mode
-                ),
-                user="root",
-                input=content.encode("utf-8"),
-            )
+            create_remote_file(vm, filename, content, mode)
         )
 
     async def wait_for_session(self, vm):
