@@ -267,7 +267,9 @@ class ExtraTestCase(qubes.tests.SystemTestCase):
             self.addCleanup(os.unlink, "/etc/qubes/policy.d/10-test.policy")
 
 
-def load_tests(loader, tests, pattern):
+def _extra_entry_points():
+    """Yield (entry point, for_template) for each extra tests entry point
+    that QUBES_TEST_EXTRA_INCLUDE and QUBES_TEST_EXTRA_EXCLUDE let through"""
     include_list = None
     if "QUBES_TEST_EXTRA_INCLUDE" in os.environ:
         include_list = os.environ["QUBES_TEST_EXTRA_INCLUDE"].split()
@@ -275,13 +277,77 @@ def load_tests(loader, tests, pattern):
     if "QUBES_TEST_EXTRA_EXCLUDE" in os.environ:
         exclude_list = os.environ["QUBES_TEST_EXTRA_EXCLUDE"].split()
 
-    for entry in importlib.metadata.entry_points(group="qubes.tests.extra"):
-        if include_list is not None and entry.name not in include_list:
+    for group, for_template in (
+        ("qubes.tests.extra", False),
+        ("qubes.tests.extra.for_template", True),
+    ):
+        for entry in importlib.metadata.entry_points(group=group):
+            if include_list is not None and entry.name not in include_list:
+                continue
+            if entry.name in exclude_list:
+                continue
+            yield entry, for_template
+
+
+def _entry_test_classes(entry, for_template):
+    """Yield the test classes of an entry point.
+
+    If for_template is set, yield a copy of each class per template.
+    """
+    for test_case in entry.load()():
+        if not for_template:
+            yield test_case
             continue
-        if entry.name in exclude_list:
-            continue
+        module = sys.modules[test_case.__module__]
+        list(
+            qubes.tests.create_testcases_for_templates(
+                test_case.__name__, test_case, module=module
+            )
+        )
+        for template in qubes.tests.list_templates():
+            yield getattr(module, test_case.__name__ + "_" + template)
+
+
+def _load_failure_name(for_template):
+    """Return the class name prefix for an extra test entry point that fails to
+    load.
+    """
+    if for_template:
+        return "ExtraForTemplateLoadFailure"
+    return "ExtraLoadFailure"
+
+
+def _load_failure(name, method_name, err):
+    """Return a test class called name whose method_name test raises err."""
+
+    def test(self, err=err):  # pylint: disable=unused-argument
+        raise err
+
+    return type(name, (qubes.tests.QubesTestCase,), {method_name: test})
+
+
+def list_extra_tests():
+    """Yield (unique name, class) for each extra test class, for pytest.
+
+    For an entry point that fails to load, yield a class with one test
+    that fails with the error.
+    """
+    for entry, for_template in _extra_entry_points():
         try:
-            for test_case in entry.load()():
+            for test_case in _entry_test_classes(entry, for_template):
+                yield (
+                    "{}.{}".format(test_case.__module__, test_case.__name__),
+                    test_case,
+                )
+        except Exception as err:  # pylint: disable=broad-except
+            name = _load_failure_name(for_template) + "_" + entry.name
+            yield name, _load_failure(name, "test_load", err)
+
+
+def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
+    for entry, for_template in _extra_entry_points():
+        try:
+            for test_case in _entry_test_classes(entry, for_template):
                 tests.addTests(
                     loader.loadTestsFromNames(
                         [
@@ -292,45 +358,7 @@ def load_tests(loader, tests, pattern):
                     )
                 )
         except Exception as err:  # pylint: disable=broad-except
-
-            def runTest(self, err=err):
-                raise err
-
-            ExtraLoadFailure = type(
-                "ExtraLoadFailure",
-                (qubes.tests.QubesTestCase,),
-                {entry.name: runTest},
-            )
-            tests.addTest(ExtraLoadFailure(entry.name))
-
-    for entry in importlib.metadata.entry_points(
-        group="qubes.tests.extra.for_template"
-    ):
-        if include_list is not None and entry.name not in include_list:
-            continue
-        if entry.name in exclude_list:
-            continue
-        try:
-            for test_case in entry.load()():
-                tests.addTests(
-                    loader.loadTestsFromNames(
-                        qubes.tests.create_testcases_for_templates(
-                            test_case.__name__,
-                            test_case,
-                            module=sys.modules[test_case.__module__],
-                        )
-                    )
-                )
-        except Exception as err:  # pylint: disable=broad-except
-
-            def runTest(self, err=err):
-                raise err
-
-            ExtraForTemplateLoadFailure = type(
-                "ExtraForTemplateLoadFailure",
-                (qubes.tests.QubesTestCase,),
-                {entry.name: runTest},
-            )
-            tests.addTest(ExtraForTemplateLoadFailure(entry.name))
+            name = _load_failure_name(for_template)
+            tests.addTest(_load_failure(name, entry.name, err)(entry.name))
 
     return tests
