@@ -1585,7 +1585,9 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                     self.libvirt_domain.createWithFlags(
                         libvirt.VIR_DOMAIN_START_PAUSED,
                     )
-                self.create_xs_entries()
+                    # before the wait, or vm-stats can see the qube without
+                    # them; self.xid is only valid once STARTED is handled
+                    self.create_xs_entries(self.libvirt_domain.ID())
 
                 # the above allocates xid, lets announce that
                 self.log.info(
@@ -3140,15 +3142,15 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
         return os.path.relpath(path, self.dir_path)
 
-    def create_xs_entries(self):
+    def create_xs_entries(self, xid: int):
         # TODO: Currently the whole qmemman is quite Xen-specific, so stay with
         # xenstore for it until decided otherwise
         if qmemman_present and self.maxmem:
-            xs_basedir = f"/local/domain/{self.xid}"
+            xs_basedir = f"/local/domain/{xid}"
             for key in ["meminfo", "swapinfo"]:
                 self.app.vmm.xs.write("", f"{xs_basedir}/memory/{key}", "")
                 self.app.vmm.xs.set_permissions(
-                    "", f"{xs_basedir}/memory/{key}", [{"dom": self.xid}]
+                    "", f"{xs_basedir}/memory/{key}", [{"dom": xid}]
                 )
             if self.use_memory_hotplug:
                 self.app.vmm.xs.write(
