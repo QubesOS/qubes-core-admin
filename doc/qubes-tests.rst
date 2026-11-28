@@ -208,6 +208,12 @@ is written as a native pytest test like this::
   - Starting a test qube can also start other qubes, its netvm for example.
     They keep running after the test. Features set on dom0 are not restored
     either: a test that changes them must undo them itself.
+  - ``vm.run()`` and ``vm.run_service()`` give asyncio processes as in
+    qubes-core-admin, but their stdin, stdout and stderr are pipes unless
+    given (``stdout=None`` to inherit it).
+  - The ``create_local_file`` fixture writes dom0 files that are removed
+    after the test, and :py:func:`qubes.tests.plugin.has_failed` tells a
+    fixture whether its test failed.
 
 - An ``async def`` test fails after 900 seconds, or the time given by
   ``@pytest.mark.async_timeout(seconds)``. The setup and the teardown of
