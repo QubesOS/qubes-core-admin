@@ -1808,7 +1808,18 @@ def list_templates():
     if _templates is None:
         if "QUBES_TEST_TEMPLATES" in os.environ:
             _templates = os.environ["QUBES_TEST_TEMPLATES"].split()
+    if _templates is None and not in_dom0:
+        # no qubes.xml outside dom0
+        _templates = ()
     if _templates is None:
+        # qubes.Qubes() loads the admin extension, which needs a current event
+        # loop, and Python 3.14 no longer creates one
+        loop = None
+        try:
+            asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
         try:
             app = qubes.Qubes()
             _templates = tuple(
@@ -1821,6 +1832,10 @@ def list_templates():
             del app
         except OSError:
             _templates = ()
+        finally:
+            if loop is not None:
+                asyncio.set_event_loop(None)
+                loop.close()
     return _templates
 
 
