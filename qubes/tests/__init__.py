@@ -48,7 +48,7 @@ import unittest
 import unittest.mock
 from collections.abc import Collection, Iterable
 from distutils import spawn
-from typing import TYPE_CHECKING, Union, cast
+from typing import TYPE_CHECKING, Any, Union, cast
 
 import gc
 import lxml.etree
@@ -1274,6 +1274,122 @@ async def wait_for_session(
         raise
 
 
+async def wait_for_window_hide(
+    title: str, winid: str, timeout: float = 30
+) -> None:
+    """
+    Wait for window do disappear
+    :param winid: window id
+    :return:
+    """
+    wait_count = 0
+    while (
+        subprocess.call(
+            ["xdotool", "getwindowname", str(winid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
+        == 0
+    ):
+        wait_count += 1
+        if wait_count > timeout * 10:
+            raise AssertionError(
+                "Timeout while waiting for {}({}) window to "
+                "disappear".format(title, winid)
+            )
+        await asyncio.sleep(0.1)
+
+
+async def wait_for_window(
+    title: str,
+    search_class: bool = False,
+    include_tray: bool = True,
+    timeout: float = 30,
+    show: bool = True,
+) -> str | None:
+    """
+    Wait for a window with a given title. Depending on show parameter,
+    it will wait for either window to show or to disappear.
+
+    :param title: title of the window to wait for
+    :param timeout: timeout of the operation, in seconds
+    :param show: if True - wait for the window to be visible,
+        otherwise - to not be visible
+    :param search_class: search based on window class instead of title
+    :param include_tray: include windows docked in tray
+    :return: window id of found window, if show=True
+    """
+
+    xdotool_search = ["xdotool", "search", "--onlyvisible"]
+    if search_class:
+        xdotool_search.append("--class")
+    else:
+        xdotool_search.append("--name")
+    if not include_tray:
+        xdotool_search.extend(("--maxdepth", "2"))
+    if show:
+        xdotool_search.append("--sync")
+    if not show:
+        try:
+            hide_winid = (
+                subprocess.check_output(
+                    xdotool_search + [title], stderr=subprocess.DEVNULL
+                )
+                .decode()
+                .split()[0]
+            )
+        except (subprocess.CalledProcessError, IndexError):
+            # already gone
+            return None
+        await wait_for_window_hide(title, hide_winid, timeout=timeout)
+        return None
+
+    winid = None
+    while not winid:
+        p = await asyncio.create_subprocess_exec(
+            *xdotool_search,
+            title,
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+        )
+        try:
+            winid, _ = await asyncio.wait_for(p.communicate(), timeout)
+            # don't check exit code, getting winid on stdout is enough
+            # indicator of success; specifically ignore xdotool failing
+            # with BadWindow or such - when some window appears only for a
+            # moment by xdotool didn't manage to get its properties
+        except asyncio.TimeoutError:
+            raise AssertionError(
+                "Timeout while waiting for {} window to show".format(title)
+            )
+    return winid.decode().strip()
+
+
+async def enter_keys_in_window(title: str, keys: list[str]) -> None:
+    """
+    Search for window with given title, then enter listed keys there.
+    The function will wait for said window to appear.
+
+    :param title: title of window
+    :param keys: list of keys to enter, as for `xdotool key`
+    :return: None
+    """
+
+    # 'xdotool search --sync' sometimes crashes on some race when
+    # accessing window properties
+    await wait_for_window(title)
+    command = [
+        "xdotool",
+        "search",
+        "--name",
+        title,
+        "windowactivate",
+        "--sync",
+        "key",
+    ] + keys
+    subprocess.check_call(command)
+
+
 def qrexec_policy(
     service: str,
     source: str | AnyVM,
@@ -1584,129 +1700,22 @@ class SystemTestCase(QubesTestCase):
         )
 
     async def wait_for_window_hide_coro(self, title, winid, timeout=30):
-        """
-        Wait for window do disappear
-        :param winid: window id
-        :return:
-        """
-        wait_count = 0
-        while (
-            subprocess.call(
-                ["xdotool", "getwindowname", str(winid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.STDOUT,
-            )
-            == 0
-        ):
-            wait_count += 1
-            if wait_count > timeout * 10:
-                self.fail(
-                    "Timeout while waiting for {}({}) window to "
-                    "disappear".format(title, winid)
-                )
-            await asyncio.sleep(0.1)
+        """See :py:func:`qubes.tests.wait_for_window_hide`"""
+        await wait_for_window_hide(title, winid, timeout=timeout)
 
     async def wait_for_window_coro(
-        self,
-        title,
-        search_class=False,
-        include_tray=True,
-        timeout=30,
-        show=True,
-    ):
-        """
-        Wait for a window with a given title. Depending on show parameter,
-        it will wait for either window to show or to disappear.
-
-        :param title: title of the window to wait for
-        :param timeout: timeout of the operation, in seconds
-        :param show: if True - wait for the window to be visible,
-            otherwise - to not be visible
-        :param search_class: search based on window class instead of title
-        :param include_tray: include windows docked in tray
-        :return: window id of found window, if show=True
-        """
-
-        xdotool_search = ["xdotool", "search", "--onlyvisible"]
-        if search_class:
-            xdotool_search.append("--class")
-        else:
-            xdotool_search.append("--name")
-        if not include_tray:
-            xdotool_search.extend(("--maxdepth", "2"))
-        if show:
-            xdotool_search.append("--sync")
-        if not show:
-            try:
-                winid = subprocess.check_output(
-                    xdotool_search + [title], stderr=subprocess.DEVNULL
-                ).decode()
-            except subprocess.CalledProcessError:
-                # already gone
-                return
-            await self.wait_for_window_hide_coro(winid, title, timeout=timeout)
-            return
-
-        winid = None
-        while not winid:
-            p = await asyncio.create_subprocess_exec(
-                *xdotool_search,
-                title,
-                stderr=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-            )
-            try:
-                winid, _ = await asyncio.wait_for(p.communicate(), timeout)
-                # don't check exit code, getting winid on stdout is enough
-                # indicator of success; specifically ignore xdotool failing
-                # with BadWindow or such - when some window appears only for a
-                # moment by xdotool didn't manage to get its properties
-            except asyncio.TimeoutError:
-                self.fail(
-                    "Timeout while waiting for {} window to show".format(title)
-                )
-        return winid.decode().strip()
+        self, *args: Any, **kwargs: Any
+    ) -> str | None:
+        """See :py:func:`qubes.tests.wait_for_window`"""
+        return await wait_for_window(*args, **kwargs)
 
     def wait_for_window(self, *args, **kwargs):
-        """
-        Wait for a window with a given title. Depending on show parameter,
-        it will wait for either window to show or to disappear.
-
-        :param title: title of the window to wait for
-        :param timeout: timeout of the operation, in seconds
-        :param show: if True - wait for the window to be visible,
-            otherwise - to not be visible
-        :param search_class: search based on window class instead of title
-        :param include_tray: include windows docked in tray
-        :return: window id of found window, if show=True
-        """
-        return self.loop.run_until_complete(
-            self.wait_for_window_coro(*args, **kwargs)
-        )
+        """See :py:func:`qubes.tests.wait_for_window`"""
+        return self.loop.run_until_complete(wait_for_window(*args, **kwargs))
 
     def enter_keys_in_window(self, title, keys):
-        """
-        Search for window with given title, then enter listed keys there.
-        The function will wait for said window to appear.
-
-        :param title: title of window
-        :param keys: list of keys to enter, as for `xdotool key`
-        :return: None
-        """
-
-        # 'xdotool search --sync' sometimes crashes on some race when
-        # accessing window properties
-        self.wait_for_window(title)
-        command = [
-            "xdotool",
-            "search",
-            "--name",
-            title,
-            "windowactivate",
-            "--sync",
-            "key",
-        ] + keys
-        subprocess.check_call(command)
+        """See :py:func:`qubes.tests.enter_keys_in_window`"""
+        self.loop.run_until_complete(enter_keys_in_window(title, keys))
 
     def shutdown_and_wait(self, vm, force=False, timeout=0):
         if not timeout:
