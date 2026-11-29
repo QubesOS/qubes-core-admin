@@ -25,11 +25,13 @@ from distutils import spawn
 
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import tempfile
 import time
 import unittest
+from collections.abc import Awaitable, Callable
 
 import shutil
 
@@ -179,6 +181,25 @@ async def defer_tpl(
     for dispvm in dispvms:
         await test_case.start_vm(dispvm)
         await dispvm.kill()
+
+
+class DeferTplCase(unittest.TestCase):
+    """What defer_tpl() needs of a test case, on a private qubesd"""
+
+    __test__ = False
+
+    def __init__(
+        self,
+        app: qubes.Qubes,
+        log: logging.Logger,
+        make_vm_name: Callable[[str], str],
+        start_vm: Callable[[qubes.vm.qubesvm.QubesVM], Awaitable[None]],
+    ) -> None:
+        super().__init__()
+        self.app = app
+        self.log = log
+        self.make_vm_name = make_vm_name
+        self.start_vm = start_vm
 
 
 class TC_00_Basic(qubes.tests.SystemTestCase):
