@@ -204,7 +204,9 @@ is written as a native pytest test like this::
     default template, default netvm...) must be the same after the test as
     before it. A test that changed one fails, and the value is set back. Give
     the template and the netvm to the test's own qubes instead of changing a
-    default.
+    default. A test that must change a default, for example to test it,
+    requests the ``allow_global_changes`` fixture: the value is still set
+    back, but the test does not fail.
   - Starting a test qube can also start other qubes, its netvm for example.
     They keep running after the test. Features set on dom0 are not restored
     either: a test that changes them must undo them itself.

@@ -655,7 +655,7 @@ def test_065_admin_fixtures_available(tmp_path: Path) -> None:
     rc, out, results = run_samples(
         tmp_path,
         """\
-        def test_000(request):
+        def test_000(allow_global_changes, request):
             for name in ("admin_app", "make_vm"):
                 assert request._fixturemanager.getfixturedefs(
                     name, request.node
