@@ -48,7 +48,7 @@ import unittest
 import unittest.mock
 from collections.abc import Collection, Iterable
 from distutils import spawn
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Union, cast
 
 import gc
 import lxml.etree
@@ -935,14 +935,16 @@ def _remove_vm_disk(vmname: str) -> None:
                 os.unlink(dirpath)
 
 
-def _remove_vm_disk_lvm(prefix: str = VMPREFIX) -> None:
-    """Remove LVM volumes with given prefix
+def _remove_vm_disk_lvm(
+    prefix: str = VMPREFIX, keep: Collection[str] = ()
+) -> None:
+    """Remove LVM volumes with given prefix, except those of the VMs in keep.
 
-    This is "a bit" drastic, as it removes volumes regardless of volume
-    group, thin pool etc. But we assume no important data on test system.
+    This is "a bit" drastic, as it removes volumes regardless of volume group,
+    thin pool etc. But we assume no important data on test system.
     """
     try:
-        volumes = subprocess.check_output(
+        output = subprocess.check_output(
             [
                 "lvs",
                 "--noheadings",
@@ -952,15 +954,18 @@ def _remove_vm_disk_lvm(prefix: str = VMPREFIX) -> None:
                 "/",
             ]
         ).decode()
-        if ("/vm-" + prefix) not in volumes:
+        # vm-NAME-private...: a kept name keeps also those of NAME-other,
+        # which is the safe side
+        volumes = [
+            vol.strip()
+            for vol in output.splitlines()
+            if ("/vm-" + prefix) in vol
+            and not any(("/vm-" + name + "-") in vol for name in keep)
+        ]
+        if not volumes:
             return
         subprocess.check_call(
-            ["sudo", "lvremove", "-f"]
-            + [
-                vol.strip()
-                for vol in volumes.splitlines()
-                if ("/vm-" + prefix) in vol
-            ],
+            ["sudo", "lvremove", "-f"] + volumes,
             stdout=subprocess.DEVNULL,
         )
     except subprocess.CalledProcessError:
@@ -1072,11 +1077,32 @@ def find_test_vms(
     ]
 
 
-def remove_test_vm_leftovers(prefixes: Collection[str]) -> None:
-    """Remove what is left of test VMs outside qubes.xml: libvirt domains,
-    VM directories and LVM volumes with a test name prefix"""
+def system_qube_names() -> set[str]:
+    """Names of the qubes in the system qubes.xml"""
+    tree = lxml.etree.parse(
+        os.path.join(
+            qubes.config.qubes_base_dir,
+            qubes.config.system_path["qubes_store_filename"],
+        )
+    )
+    return {
+        cast(str, prop.text)
+        for prop in tree.iterfind(
+            "./domains/domain/properties/property[@name='name']"
+        )
+    }
+
+
+def remove_test_vm_leftovers(
+    prefixes: Collection[str],
+    keep: Collection[str] = (),
+) -> None:
+    """Remove the libvirt domains, VM directories and LVM volumes with a test
+    name prefix, except those of the VMs in keep"""
     conn = libvirt.open(qubes.config.defaults["libvirt_uri"])
     for dom in conn.listAllDomains():
+        if dom.name() in keep:
+            continue
         if any(dom.name().startswith(prefix) for prefix in prefixes):
             _remove_vm_libvirt(dom)
     conn.close()
@@ -1089,12 +1115,14 @@ def remove_test_vm_leftovers(prefixes: Collection[str]) -> None:
         if not os.path.exists(dirpath):
             continue
         for name in os.listdir(dirpath):
+            if name in keep:
+                continue
             if any(name.startswith(prefix) for prefix in prefixes):
                 vmnames.add(name)
     for vmname in vmnames:
         _remove_vm_disk(vmname)
     for prefix in prefixes:
-        _remove_vm_disk_lvm(prefix)
+        _remove_vm_disk_lvm(prefix, keep)
 
 
 def create_bootable_iso() -> str:
