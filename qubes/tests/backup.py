@@ -18,14 +18,25 @@
 #
 
 import asyncio
+import io
 import os
 import shutil
+import signal
+import subprocess
 import tempfile
 import unittest.mock
 
 import qubes.backup
 import qubes.exc
 import qubes.tests
+
+
+def _kill_if_alive(pid: int) -> None:
+    """Kill the process pid if it still runs."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 class TC_00_BackupHeader(qubes.tests.QubesTestCase):
@@ -149,6 +160,78 @@ class TC_10_BackupSplitAndSend(qubes.tests.QubesTestCase):
                 )
         self.assertTrue(output_queue.empty())
 
+    def test_001_cancel_while_starting_scrypt(self) -> None:
+        """scrypt cancelled before its prompt is killed, its pty closed"""
+        bindir = os.path.join(self.tmpdir, "bin")
+        os.mkdir(bindir)
+        pidfile = os.path.join(self.tmpdir, "pid")
+        with open(os.path.join(bindir, "scrypt"), "w", encoding="ascii") as f:
+            f.write("#!/bin/sh\necho $$ > {}\nexec sleep 30\n".format(pidfile))
+        os.chmod(os.path.join(bindir, "scrypt"), 0o755)
+
+        async def run() -> None:
+            task = asyncio.ensure_future(
+                qubes.backup.launch_scrypt("enc", "-", "out", b"pass")
+            )
+
+            async def started() -> None:
+                while not os.path.exists(pidfile):
+                    await asyncio.sleep(0.05)
+
+            await asyncio.wait_for(started(), 10)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        ptys: list[io.FileIO] = []
+        launch_proc_with_pty = qubes.backup.launch_proc_with_pty
+
+        async def recording(
+            *args: object, **kwargs: object
+        ) -> tuple[asyncio.subprocess.Process, io.FileIO]:
+            proc, pty = await launch_proc_with_pty(*args, **kwargs)
+            ptys.append(pty)
+            return proc, pty
+
+        with unittest.mock.patch.dict(
+            os.environ, {"PATH": bindir + os.pathsep + os.environ["PATH"]}
+        ), unittest.mock.patch("qubes.backup.launch_proc_with_pty", recording):
+            self.loop.run_until_complete(run())
+        self.assertTrue(ptys[0].closed)
+        with open(pidfile, encoding="ascii") as f:
+            pid = int(f.read())
+        self.addCleanup(_kill_if_alive, pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_002_cancel_while_starting_next_chunk(self) -> None:
+        """a cancel while the scrypt of the next chunk starts stays a cancel,
+        and closes the pty of the previous chunk"""
+        scrypt = unittest.mock.Mock()
+        scrypt.returncode = 0
+        scrypt.wait = unittest.mock.AsyncMock(return_value=0)
+        scrypt.terminate.side_effect = ProcessLookupError
+        launch = unittest.mock.AsyncMock(
+            side_effect=[scrypt, asyncio.CancelledError()]
+        )
+        input_stream = asyncio.StreamReader()
+        input_stream.feed_eof()
+        with unittest.mock.patch(
+            "qubes.backup.launch_scrypt", launch
+        ), unittest.mock.patch(
+            "qubes.backup.handle_streams",
+            unittest.mock.AsyncMock(return_value="size_limit"),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                self.loop.run_until_complete(
+                    self.backup._split_and_send(
+                        input_stream,
+                        os.path.join(self.tmpdir, "vm1", "private.img"),
+                        asyncio.Queue(),
+                    )
+                )
+        scrypt.pty.close.assert_called_once_with()
+
 
 class TC_20_BackupTarget(qubes.tests.QubesTestCase):
     """Tests for the local backup file on success and failure."""
@@ -246,3 +329,45 @@ class TC_20_BackupTarget(qubes.tests.QubesTestCase):
         with self.assertRaises(qubes.exc.QubesException):
             self.run_backup(send_files)
         self.assertEqual(os.listdir(self.target_dir), ["existing"])
+
+
+class TC_30_StopProcess(qubes.tests.QubesTestCase):
+    """Tests for qubes.backup._stop_process."""
+
+    def test_000_unread_output(self) -> None:
+        """a process with a full output pipe, read by nobody, is stopped"""
+
+        async def run() -> int | None:
+            proc = await asyncio.create_subprocess_exec(
+                "sh",
+                "-c",
+                "head -c 1000000 /dev/zero; exec sleep 30",
+                stdout=subprocess.PIPE,
+            )
+            self.addCleanup(_kill_if_alive, proc.pid)
+            # let it fill the pipe and the buffer of the reader
+            await asyncio.sleep(0.5)
+            await asyncio.wait_for(qubes.backup._stop_process(proc), 10)
+            return proc.returncode
+
+        self.assertEqual(self.loop.run_until_complete(run()), -15)
+
+    def test_001_ignores_sigterm(self) -> None:
+        """a process ignoring SIGTERM is killed after the timeout"""
+
+        async def run() -> int | None:
+            proc = await asyncio.create_subprocess_exec(
+                "sh",
+                "-c",
+                "trap '' TERM; echo ready; while :; do sleep 0.1; done",
+                stdout=subprocess.PIPE,
+            )
+            self.addCleanup(_kill_if_alive, proc.pid)
+            assert proc.stdout is not None
+            await proc.stdout.readline()
+            await asyncio.wait_for(
+                qubes.backup._stop_process(proc, timeout=0.5), 10
+            )
+            return proc.returncode
+
+        self.assertEqual(self.loop.run_until_complete(run()), -9)
