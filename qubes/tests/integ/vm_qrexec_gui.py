@@ -19,80 +19,142 @@
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 
+"""Tests using the system qubesd through the Admin API, with the admin_app and
+make_vm fixtures of qubesadmin.tests.integ."""
+
 import asyncio
 import os
+import shutil
 import subprocess
-import sys
-import unittest
+from typing import TYPE_CHECKING, TypedDict
 
-from distutils import spawn
+import pytest
+import pytest_asyncio
 
-import qubes.config
-import qubes.devices
 import qubes.tests
-import qubes.vm.appvm
-import qubes.vm.templatevm
-import qubes.vm.standalonevm
+import qubes.tests.plugin
+from qubes.tests.plugin import CreateLocalFile, ServiceProc
 
-in_qemu = os.path.exists("/sys/firmware/qemu_fw_cfg")
+if TYPE_CHECKING:
+    from qubesadmin.tests.integ import AsyncQubes, AsyncVM, MakeVM
+
+# pylint: disable=redefined-outer-name
+
+needs_xdotool = pytest.mark.skipif(
+    not shutil.which("xdotool"), reason="xdotool not installed"
+)
 
 
-class TC_00_AppVMMixin(object):
-    def setUp(self):
-        super(TC_00_AppVMMixin, self).setUp()
-        self.init_default_template(self.template)
-        if self._testMethodName == "test_210_time_sync":
-            self.init_networking()
-        self.testvm1 = self.app.add_new_vm(
-            qubes.vm.appvm.AppVM,
-            label="red",
-            name=self.make_vm_name("vm1"),
-            template=self.app.domains[self.template],
+class _VMProps(TypedDict, total=False):
+    """Extra properties of a test qube, for make_vm"""
+
+    provides_network: bool
+
+
+def _test_vm_props(template: str) -> _VMProps:
+    """Return the properties of the test qubes of a template"""
+    if template.startswith("whonix-g"):
+        # else Whonix Gateway's error messages interfere with other tests
+        return {"provides_network": True}
+    return {}
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def testvm1(make_vm: "MakeVM", template: str) -> "AsyncVM":
+    """Test qube vm1 of the template"""
+    return await make_vm("vm1", template=template, **_test_vm_props(template))
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def testvm2(make_vm: "MakeVM", template: str) -> "AsyncVM":
+    """Test qube vm2 of the template"""
+    return await make_vm("vm2", template=template, **_test_vm_props(template))
+
+
+def require_networking(admin_app: "AsyncQubes") -> None:
+    """Skip unless the default netvm is set and running"""
+    default_netvm = admin_app.default_netvm
+    if default_netvm is None:
+        pytest.skip("Default netvm required")
+    if not default_netvm.is_running():
+        pytest.skip("VM {} required to be running".format(default_netvm.name))
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def vm(
+    make_vm: "MakeVM",
+) -> "AsyncVM":
+    """Test qube of the default template"""
+    return await make_vm("vm")
+
+
+class TC_10_Generic:  # pylint: disable=too-few-public-methods
+    __test__ = True
+
+    async def test_000_anyvm_deny_dom0(
+        self,
+        vm: "AsyncVM",
+        create_local_file: CreateLocalFile,
+    ) -> None:
+        """@anyvm in policy should not match dom0"""
+        flagfile = "/tmp/test-anyvmdeny-flag"
+        if os.path.exists(flagfile):
+            os.remove(flagfile)
+
+        create_local_file(
+            "/etc/qubes-rpc/test.AnyvmDeny",
+            "#!/bin/sh\ntouch {}\necho service output\n".format(flagfile),
         )
-        self.loop.run_until_complete(self.testvm1.create_on_disk())
-        self.testvm2 = self.app.add_new_vm(
-            qubes.vm.appvm.AppVM,
-            label="red",
-            name=self.make_vm_name("vm2"),
-            template=self.app.domains[self.template],
+        os.chmod("/etc/qubes-rpc/test.AnyvmDeny", 0o755)
+
+        await vm.start()
+        stdout = stderr = None
+        with qubes.tests.qrexec_policy("test.AnyvmDeny", vm, "@anyvm"):
+            try:
+                await vm.run_for_stdio(
+                    "/usr/lib/qubes/qrexec-client-vm dom0 test.AnyvmDeny"
+                )
+            except subprocess.CalledProcessError as e:
+                stdout = e.output
+                stderr = e.stderr
+            else:
+                pytest.fail(
+                    "CalledProcessError not raised: @anyvm matched dom0"
+                )
+        assert not os.path.exists(flagfile), (
+            "Flag file created (service was run) even though should be denied,"
+            " qrexec-client-vm output: {} {}".format(stdout, stderr)
         )
-        self.loop.run_until_complete(self.testvm2.create_on_disk())
-        if self.template.startswith("whonix-g"):
-            # Whonix Gateway loudly complains if the VM doesn't provide network,
-            # which spams the screen with error messages that interfere with
-            # other tests
-            self.testvm1.provides_network = True
-            self.testvm2.provides_network = True
-        self.app.save()
 
 
-class TC_20_NonAudio(TC_00_AppVMMixin):
-    def test_000_start_shutdown(self):
+class TC_20_NonAudio:
+    __test__ = True
+
+    async def test_000_start_shutdown(self, testvm1: "AsyncVM") -> None:
         # TODO: wait_for, timeout
-        self.loop.run_until_complete(self.testvm1.start())
-        self.assertEqual(self.testvm1.get_power_state(), "Running")
-        self.loop.run_until_complete(self.wait_for_session(self.testvm1))
-        self.loop.run_until_complete(self.testvm1.shutdown(wait=True))
-        self.assertEqual(self.testvm1.get_power_state(), "Halted")
+        await testvm1.start()
+        assert testvm1.get_power_state() == "Running"
+        await qubes.tests.wait_for_session(testvm1)
+        await testvm1.shutdown(wait=True)
+        assert testvm1.get_power_state() == "Halted"
 
-    @unittest.skipUnless(
-        spawn.find_executable("xdotool"), "xdotool not installed"
-    )
-    def test_010_run_xterm(self):
-        self.loop.run_until_complete(self.testvm1.start())
-        self.assertEqual(self.testvm1.get_power_state(), "Running")
+    @needs_xdotool
+    async def test_010_run_xterm(self, testvm1: "AsyncVM") -> None:
+        await testvm1.start()
+        assert testvm1.get_power_state() == "Running"
 
-        self.loop.run_until_complete(self.wait_for_session(self.testvm1))
-        title = "user@{}".format(self.testvm1.name)
-        p = self.loop.run_until_complete(
-            self.testvm1.run(
-                f"xterm -xrm 'xterm*allowTitleOps: false' -title {title}"
-            )
+        await qubes.tests.wait_for_session(testvm1)
+        title = "user@{}".format(testvm1.name)
+        p = await testvm1.run(
+            f"xterm -xrm 'xterm*allowTitleOps: false' -title {title}",
+            stdin=None,
+            stdout=None,
+            stderr=None,
         )
         try:
-            self.wait_for_window(title)
+            await qubes.tests.wait_for_window(title)
 
-            self.loop.run_until_complete(asyncio.sleep(0.5))
+            await asyncio.sleep(0.5)
             subprocess.check_call(
                 [
                     "xdotool",
@@ -105,41 +167,41 @@ class TC_20_NonAudio(TC_00_AppVMMixin):
                 ]
             )
 
-            self.wait_for_window(title, show=False)
+            await qubes.tests.wait_for_window(title, show=False)
         finally:
             try:
                 p.terminate()
-                self.loop.run_until_complete(p.wait())
+                await p.wait()
             except ProcessLookupError:  # already dead
                 pass
 
-    @unittest.skipUnless(
-        spawn.find_executable("xdotool"), "xdotool not installed"
-    )
-    def test_011_run_gnome_terminal(self):
-        if "minimal" in self.template:
-            self.skipTest("Minimal template doesn't have 'gnome-terminal'")
-        if "whonix" in self.template:
-            self.skipTest("Whonix template doesn't have 'gnome-terminal'")
-        if "xfce" in self.template:
-            self.skipTest("Xfce template doesn't have 'gnome-terminal'")
-        if "archlinux" in self.template:
-            self.skipTest("Arch template doesn't have 'gnome-terminal'")
-        if "guix" in self.template:
-            self.skipTest("Guix template doesn't have 'gnome-terminal'")
-        self.loop.run_until_complete(self.testvm1.start())
-        self.assertEqual(self.testvm1.get_power_state(), "Running")
-        self.loop.run_until_complete(self.wait_for_session(self.testvm1))
-        p = self.loop.run_until_complete(
-            self.testvm1.run("gnome-terminal || ptyxis")
+    @needs_xdotool
+    async def test_011_run_gnome_terminal(
+        self, testvm1: "AsyncVM", template: str
+    ) -> None:
+        if "minimal" in template:
+            pytest.skip("Minimal template doesn't have 'gnome-terminal'")
+        if "whonix" in template:
+            pytest.skip("Whonix template doesn't have 'gnome-terminal'")
+        if "xfce" in template:
+            pytest.skip("Xfce template doesn't have 'gnome-terminal'")
+        if "archlinux" in template:
+            pytest.skip("Arch template doesn't have 'gnome-terminal'")
+        if "guix" in template:
+            pytest.skip("Guix template doesn't have 'gnome-terminal'")
+        await testvm1.start()
+        assert testvm1.get_power_state() == "Running"
+        await qubes.tests.wait_for_session(testvm1)
+        p = await testvm1.run(
+            "gnome-terminal || ptyxis", stdin=None, stdout=None, stderr=None
         )
         try:
-            title = "user@{}".format(self.testvm1.name)
-            if self.template.count("whonix"):
+            title = "user@{}".format(testvm1.name)
+            if template.count("whonix"):
                 title = "user@host"
-            self.wait_for_window(title)
+            await qubes.tests.wait_for_window(title)
 
-            self.loop.run_until_complete(asyncio.sleep(0.5))
+            await asyncio.sleep(0.5)
             subprocess.check_call(
                 [
                     "xdotool",
@@ -157,56 +219,61 @@ class TC_20_NonAudio(TC_00_AppVMMixin):
             while (
                 subprocess.call(
                     ["xdotool", "search", "--name", title],
-                    stdout=open(os.path.devnull, "w"),
+                    stdout=subprocess.DEVNULL,
                     stderr=subprocess.STDOUT,
                 )
                 == 0
             ):
                 wait_count += 1
                 if wait_count > 100:
-                    self.fail(
+                    pytest.fail(
                         "Timeout while waiting for gnome-terminal/ptyxis "
                         "termination"
                     )
-                self.loop.run_until_complete(asyncio.sleep(0.1))
+                await asyncio.sleep(0.1)
         finally:
             try:
                 p.terminate()
-                self.loop.run_until_complete(p.wait())
+                await p.wait()
             except ProcessLookupError:  # already dead
                 pass
 
-    @unittest.skipUnless(
-        spawn.find_executable("xdotool"), "xdotool not installed"
-    )
-    def test_012_qubes_desktop_run(self):
-        self.loop.run_until_complete(self.testvm1.start())
-        self.assertEqual(self.testvm1.get_power_state(), "Running")
+    @needs_xdotool
+    async def test_012_qubes_desktop_run(
+        self,
+        testvm1: "AsyncVM",
+        template: str,
+        service_procs: list[ServiceProc],
+    ) -> None:
+        await testvm1.start()
+        assert testvm1.get_power_state() == "Running"
         xterm_desktop_path = "/usr/share/applications/xterm.desktop"
         # Debian has it different...
         xterm_desktop_path_debian = (
             "/usr/share/applications/debian-xterm.desktop"
         )
         try:
-            self.loop.run_until_complete(
-                self.testvm1.run_for_stdio(
-                    "test -r {}".format(xterm_desktop_path_debian)
-                )
+            await testvm1.run_for_stdio(
+                "test -r {}".format(xterm_desktop_path_debian)
             )
         except subprocess.CalledProcessError:
             pass
         else:
             xterm_desktop_path = xterm_desktop_path_debian
-        self.loop.run_until_complete(self.wait_for_session(self.testvm1))
-        p = self.loop.run_until_complete(
-            self.testvm1.run("qubes-desktop-run {}".format(xterm_desktop_path))
+        await qubes.tests.wait_for_session(testvm1)
+        p = await testvm1.run(
+            "qubes-desktop-run {}".format(xterm_desktop_path),
+            stdin=None,
+            stdout=None,
+            stderr=None,
         )
-        title = "user@{}".format(self.testvm1.name)
-        if self.template.count("whonix"):
+        service_procs.append(p)
+        title = "user@{}".format(testvm1.name)
+        if template.count("whonix"):
             title = "user@host"
-        self.wait_for_window(title)
+        await qubes.tests.wait_for_window(title)
 
-        self.loop.run_until_complete(asyncio.sleep(0.5))
+        await asyncio.sleep(0.5)
         subprocess.check_call(
             [
                 "xdotool",
@@ -220,496 +287,432 @@ class TC_20_NonAudio(TC_00_AppVMMixin):
             ]
         )
 
-        self.wait_for_window(title, show=False)
+        await qubes.tests.wait_for_window(title, show=False)
         try:
-            self.loop.run_until_complete(asyncio.wait_for(p.wait(), 5))
+            await asyncio.wait_for(p.wait(), 5)
         except asyncio.TimeoutError:
             p.terminate()
-            self.loop.run_until_complete(p.wait())
+            await p.wait()
 
-    def test_100_qrexec_filecopy(self):
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+    async def test_100_qrexec_filecopy(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+    ) -> None:
+        # one after the other: the Admin API helpers are not thread-safe
+        await testvm1.start()
+        await testvm2.start()
 
-        self.loop.run_until_complete(
-            self.testvm1.run_for_stdio("cp /etc/passwd /tmp/passwd")
-        )
-        with self.qrexec_policy("qubes.Filecopy", self.testvm1, self.testvm2):
+        await testvm1.run_for_stdio("cp /etc/passwd /tmp/passwd")
+        with qubes.tests.qrexec_policy("qubes.Filecopy", testvm1, testvm2):
             try:
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        "qvm-copy-to-vm {} /tmp/passwd".format(
-                            self.testvm2.name
-                        )
-                    )
+                await testvm1.run_for_stdio(
+                    "qvm-copy-to-vm {} /tmp/passwd".format(testvm2.name)
                 )
             except subprocess.CalledProcessError as e:
-                self.fail("qvm-copy-to-vm failed: {}".format(e.stderr))
+                pytest.fail("qvm-copy-to-vm failed: {}".format(e.stderr))
 
         try:
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
-                        self.testvm1.name
-                    )
+            await testvm2.run_for_stdio(
+                "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
+                    testvm1.name
                 )
             )
         except subprocess.CalledProcessError:
-            self.fail("file differs")
+            pytest.fail("file differs")
 
         try:
-            self.loop.run_until_complete(
-                self.testvm1.run_for_stdio("test -f /tmp/passwd")
-            )
+            await testvm1.run_for_stdio("test -f /tmp/passwd")
         except subprocess.CalledProcessError:
-            self.fail("source file got removed")
+            pytest.fail("source file got removed")
 
-    def test_105_qrexec_filemove(self):
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+    async def test_101_qrexec_filecopy_with_autostart(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+    ) -> None:
+        await testvm1.start()
 
-        self.loop.run_until_complete(
-            self.testvm1.run_for_stdio("cp /etc/passwd /tmp/passwd")
-        )
-        with self.qrexec_policy("qubes.Filecopy", self.testvm1, self.testvm2):
+        with qubes.tests.qrexec_policy("qubes.Filecopy", testvm1, testvm2):
             try:
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        "qvm-move-to-vm {} /tmp/passwd".format(
-                            self.testvm2.name
-                        )
-                    )
+                await testvm1.run_for_stdio(
+                    "qvm-copy-to-vm {} /etc/passwd".format(testvm2.name)
                 )
             except subprocess.CalledProcessError as e:
-                self.fail("qvm-move-to-vm failed: {}".format(e.stderr))
+                pytest.fail("qvm-copy-to-vm failed: {}".format(e.stderr))
+
+        assert testvm2.is_running()
 
         try:
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
-                        self.testvm1.name
-                    )
+            await testvm2.run_for_stdio(
+                "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
+                    testvm1.name
                 )
             )
         except subprocess.CalledProcessError:
-            self.fail("file differs")
+            pytest.fail("file differs")
 
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.loop.run_until_complete(
-                self.testvm1.run_for_stdio("test -f /tmp/passwd")
-            )
+        try:
+            await testvm1.run_for_stdio("test -f /etc/passwd")
+        except subprocess.CalledProcessError:
+            pytest.fail("source file got removed")
 
-    def test_101_qrexec_filecopy_with_autostart(self):
-        self.loop.run_until_complete(self.testvm1.start())
+    async def test_105_qrexec_filemove(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+    ) -> None:
+        await testvm1.start()
+        await testvm2.start()
 
-        with self.qrexec_policy("qubes.Filecopy", self.testvm1, self.testvm2):
+        await testvm1.run_for_stdio("cp /etc/passwd /tmp/passwd")
+        with qubes.tests.qrexec_policy("qubes.Filecopy", testvm1, testvm2):
             try:
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        "qvm-copy-to-vm {} /etc/passwd".format(
-                            self.testvm2.name
-                        )
-                    )
+                await testvm1.run_for_stdio(
+                    "qvm-move-to-vm {} /tmp/passwd".format(testvm2.name)
                 )
             except subprocess.CalledProcessError as e:
-                self.fail("qvm-copy-to-vm failed: {}".format(e.stderr))
-
-        # workaround for libvirt bug (domain ID isn't updated when is started
-        #  from other application) - details in
-        # QubesOS/qubes-core-libvirt@63ede4dfb4485c4161dd6a2cc809e8fb45ca664f
-        # XXX is it still true with qubesd? --woju 20170523
-        self.testvm2._libvirt_domain = None
-        self.assertTrue(self.testvm2.is_running())
+                pytest.fail("qvm-move-to-vm failed: {}".format(e.stderr))
 
         try:
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
-                        self.testvm1.name
-                    )
+            await testvm2.run_for_stdio(
+                "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
+                    testvm1.name
                 )
             )
         except subprocess.CalledProcessError:
-            self.fail("file differs")
+            pytest.fail("file differs")
 
-        try:
-            self.loop.run_until_complete(
-                self.testvm1.run_for_stdio("test -f /etc/passwd")
-            )
-        except subprocess.CalledProcessError:
-            self.fail("source file got removed")
+        with pytest.raises(subprocess.CalledProcessError):
+            await testvm1.run_for_stdio("test -f /tmp/passwd")
 
-    def test_110_qrexec_filecopy_deny(self):
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+    async def test_110_qrexec_filecopy_deny(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+    ) -> None:
+        await testvm1.start()
+        await testvm2.start()
 
-        with self.qrexec_policy(
-            "qubes.Filecopy", self.testvm1, self.testvm2, allow=False
+        with qubes.tests.qrexec_policy(
+            "qubes.Filecopy", testvm1, testvm2, allow=False
         ):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        "qvm-copy-to-vm {} /etc/passwd".format(
-                            self.testvm2.name
-                        )
-                    )
+            with pytest.raises(subprocess.CalledProcessError):
+                await testvm1.run_for_stdio(
+                    "qvm-copy-to-vm {} /etc/passwd".format(testvm2.name)
                 )
 
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.loop.run_until_complete(
-                self.testvm1.run_for_stdio(
-                    "test -d /home/user/QubesIncoming/{}".format(
-                        self.testvm1.name
-                    )
-                )
+        with pytest.raises(subprocess.CalledProcessError):
+            await testvm1.run_for_stdio(
+                "test -d /home/user/QubesIncoming/{}".format(testvm1.name)
             )
 
-    def test_115_qrexec_filecopy_no_agent(self):
+    async def test_115_qrexec_filecopy_no_agent(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+        template: str,
+    ) -> None:
         # The operation should not hang when qrexec-agent is down on target
         # machine, see QubesOS/qubes-issues#5347.
 
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+        await testvm1.start()
+        await testvm2.start()
 
-        with self.qrexec_policy("qubes.Filecopy", self.testvm1, self.testvm2):
+        with qubes.tests.qrexec_policy("qubes.Filecopy", testvm1, testvm2):
             try:
-                service_ctl = "herd" if "guix" in self.template else "systemctl"
-                self.loop.run_until_complete(
-                    self.testvm2.run_for_stdio(
-                        f"{service_ctl} stop qubes-qrexec-agent.service",
-                        user="root",
-                    )
+                service_ctl = "herd" if "guix" in template else "systemctl"
+                await testvm2.run_for_stdio(
+                    f"{service_ctl} stop qubes-qrexec-agent.service",
+                    user="root",
                 )
             except subprocess.CalledProcessError:
                 # A failure is normal here, because we're killing the qrexec
                 # process that is handling the command.
                 pass
 
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.loop.run_until_complete(
-                    asyncio.wait_for(
-                        self.testvm1.run_for_stdio(
-                            "qvm-copy-to-vm {} /etc/passwd".format(
-                                self.testvm2.name
-                            )
-                        ),
-                        timeout=30,
-                    )
+            with pytest.raises(subprocess.CalledProcessError):
+                await asyncio.wait_for(
+                    testvm1.run_for_stdio(
+                        "qvm-copy-to-vm {} /etc/passwd".format(testvm2.name)
+                    ),
+                    timeout=30,
                 )
 
-    @unittest.skip(
-        "Xen gntalloc driver crashes when page is mapped in the " "same domain"
+    @pytest.mark.skip(
+        reason="Xen gntalloc driver crashes when page is mapped in the "
+        "same domain"
     )
-    def test_120_qrexec_filecopy_self(self):
-        self.testvm1.start()
-        self.qrexec_policy(
-            "qubes.Filecopy", self.testvm1.name, self.testvm1.name
-        )
-        p = self.testvm1.run(
-            "qvm-copy-to-vm %s /etc/passwd" % self.testvm1.name,
-            passio_popen=True,
-            passio_stderr=True,
-        )
-        p.wait()
-        self.assertEqual(
-            p.returncode, 0, "qvm-copy-to-vm failed: %s" % p.stderr.read()
-        )
-        retcode = self.testvm1.run(
-            "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
-                self.testvm1.name
-            ),
-            wait=True,
-        )
-        self.assertEqual(retcode, 0, "file differs")
+    async def test_120_qrexec_filecopy_self(self, testvm1: "AsyncVM") -> None:
+        await testvm1.start()
+        with qubes.tests.qrexec_policy(
+            "qubes.Filecopy", testvm1.name, testvm1.name
+        ):
+            try:
+                await testvm1.run_for_stdio(
+                    "qvm-copy-to-vm %s /etc/passwd" % testvm1.name
+                )
+            except subprocess.CalledProcessError as e:
+                pytest.fail("qvm-copy-to-vm failed: %s" % e.stderr)
+        try:
+            await testvm1.run_for_stdio(
+                "diff /etc/passwd /home/user/QubesIncoming/{}/passwd".format(
+                    testvm1.name
+                )
+            )
+        except subprocess.CalledProcessError:
+            pytest.fail("file differs")
 
-    @unittest.skipUnless(
-        spawn.find_executable("xdotool"), "xdotool not installed"
-    )
-    def test_130_qrexec_filemove_disk_full(self):
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+    @needs_xdotool
+    async def test_130_qrexec_filemove_disk_full(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+    ) -> None:
+        await testvm1.start()
+        await testvm2.start()
 
-        self.loop.run_until_complete(self.wait_for_session(self.testvm1))
+        await qubes.tests.wait_for_session(testvm1)
 
         # Prepare test file
-        self.loop.run_until_complete(
-            self.testvm1.run_for_stdio(
-                "yes teststring | dd of=/tmp/testfile bs=1M count=50 "
-                "iflag=fullblock"
-            )
+        await testvm1.run_for_stdio(
+            "yes teststring | dd of=/tmp/testfile bs=1M count=50 "
+            "iflag=fullblock"
         )
 
         # Prepare target directory with limited size
-        self.loop.run_until_complete(
-            self.testvm2.run_for_stdio(
-                "mkdir -p /home/user/QubesIncoming && "
-                "chown user /home/user/QubesIncoming && "
-                "mount -t tmpfs none /home/user/QubesIncoming -o size=48M",
-                user="root",
-            )
+        await testvm2.run_for_stdio(
+            "mkdir -p /home/user/QubesIncoming && "
+            "chown user /home/user/QubesIncoming && "
+            "mount -t tmpfs none /home/user/QubesIncoming -o size=48M",
+            user="root",
         )
 
-        with self.qrexec_policy("qubes.Filecopy", self.testvm1, self.testvm2):
-            p = self.loop.run_until_complete(
-                self.testvm1.run(
-                    "qvm-move-to-vm {} /tmp/testfile".format(self.testvm2.name)
-                )
+        with qubes.tests.qrexec_policy("qubes.Filecopy", testvm1, testvm2):
+            p = await testvm1.run(
+                "qvm-move-to-vm {} /tmp/testfile".format(testvm2.name),
+                stdin=None,
+                stdout=None,
+                stderr=None,
             )
 
-            self.loop.run_until_complete(p.wait())
-            self.assertNotEqual(p.returncode, 0)
+            await p.wait()
+            assert p.returncode != 0
 
         # the file shouldn't be removed in source vm
-        self.loop.run_until_complete(
-            self.testvm1.run_for_stdio("test -f /tmp/testfile")
-        )
+        await testvm1.run_for_stdio("test -f /tmp/testfile")
 
-    def test_140_qrexec_filecopy_unsafe_name(self):
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+    async def test_140_qrexec_filecopy_unsafe_name(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+    ) -> None:
+        await testvm1.start()
+        await testvm2.start()
 
         # emoji are "unsafe"
         name = "test-\U0001f605"
-        self.loop.run_until_complete(
-            self.testvm1.run_for_stdio(f"cp /etc/passwd /tmp/{name}")
-        )
-        with self.qrexec_policy(
-            "qubes.Filecopy+", self.testvm1, self.testvm2
-        ), self.qrexec_policy(
+        await testvm1.run_for_stdio(f"cp /etc/passwd /tmp/{name}")
+        with qubes.tests.qrexec_policy(
+            "qubes.Filecopy+", testvm1, testvm2
+        ), qubes.tests.qrexec_policy(
             "qubes.Filecopy+allow-all-names",
-            self.testvm1,
-            self.testvm2,
+            testvm1,
+            testvm2,
             allow=False,
         ):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        f"qvm-copy-to-vm {self.testvm2!s} /tmp/{name}"
-                    )
+            with pytest.raises(subprocess.CalledProcessError):
+                await testvm1.run_for_stdio(
+                    f"qvm-copy-to-vm {testvm2!s} /tmp/{name}"
                 )
 
         try:
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    f"! test -e /home/user/QubesIncoming/{self.testvm1!s}/{name}"
-                )
+            await testvm2.run_for_stdio(
+                f"! test -e /home/user/QubesIncoming/{testvm1!s}/{name}"
             )
         except subprocess.CalledProcessError:
-            self.fail('file with "unsafe" name was copied')
+            pytest.fail('file with "unsafe" name was copied')
 
         # try again with changed policy
-        with self.qrexec_policy("qubes.Filecopy", self.testvm1, self.testvm2):
+        with qubes.tests.qrexec_policy("qubes.Filecopy", testvm1, testvm2):
             try:
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        f"qvm-copy-to-vm {self.testvm2!s} /tmp/{name}"
-                    )
+                await testvm1.run_for_stdio(
+                    f"qvm-copy-to-vm {testvm2!s} /tmp/{name}"
                 )
             except subprocess.CalledProcessError as e:
-                self.fail(f"qvm-copy-to-vm failed: {e.stderr}")
+                pytest.fail(f"qvm-copy-to-vm failed: {e.stderr}")
 
         try:
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    f"diff /etc/passwd /home/user/QubesIncoming/{self.testvm1!s}/{name}"
-                )
+            await testvm2.run_for_stdio(
+                f"diff /etc/passwd /home/user/QubesIncoming/{testvm1!s}/{name}"
             )
         except subprocess.CalledProcessError:
-            self.fail("file differs")
+            pytest.fail("file differs")
 
         try:
-            self.loop.run_until_complete(
-                self.testvm1.run_for_stdio(f"test -f /tmp/{name}")
-            )
+            await testvm1.run_for_stdio(f"test -f /tmp/{name}")
         except subprocess.CalledProcessError:
-            self.fail("source file got removed")
+            pytest.fail("source file got removed")
 
-    def test_141_qrexec_filecopy_unsafe_symlink(self):
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+    async def test_141_qrexec_filecopy_unsafe_symlink(
+        self,
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+    ) -> None:
+        await testvm1.start()
+        await testvm2.start()
 
         # symlinks are not allowed in either mode
         name = "test"
-        self.loop.run_until_complete(
-            self.testvm1.run_for_stdio(f"ln -s /etc/passwd /tmp/{name}")
-        )
-        self.loop.run_until_complete(
-            self.testvm1.run_for_stdio(f"ln -s ../etc/passwd /tmp/{name}2")
-        )
-        with self.qrexec_policy("qubes.Filecopy", self.testvm1, self.testvm2):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        f"qvm-copy-to-vm {self.testvm2!s} /tmp/{name}"
-                    )
+        await testvm1.run_for_stdio(f"ln -s /etc/passwd /tmp/{name}")
+        await testvm1.run_for_stdio(f"ln -s ../etc/passwd /tmp/{name}2")
+        with qubes.tests.qrexec_policy("qubes.Filecopy", testvm1, testvm2):
+            with pytest.raises(subprocess.CalledProcessError):
+                await testvm1.run_for_stdio(
+                    f"qvm-copy-to-vm {testvm2!s} /tmp/{name}"
                 )
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.loop.run_until_complete(
-                    self.testvm1.run_for_stdio(
-                        f"qvm-copy-to-vm {self.testvm2!s} /tmp/{name}2"
-                    )
+            with pytest.raises(subprocess.CalledProcessError):
+                await testvm1.run_for_stdio(
+                    f"qvm-copy-to-vm {testvm2!s} /tmp/{name}2"
                 )
 
         try:
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    f"! test -e /home/user/QubesIncoming/{self.testvm1!s}/{name}"
-                )
+            await testvm2.run_for_stdio(
+                f"! test -e /home/user/QubesIncoming/{testvm1!s}/{name}"
             )
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    f"! test -e /home/user/QubesIncoming/{self.testvm1!s}/{name}2"
-                )
+            await testvm2.run_for_stdio(
+                f"! test -e /home/user/QubesIncoming/{testvm1!s}/{name}2"
             )
         except subprocess.CalledProcessError:
-            self.fail('file with "unsafe" symlink was copied')
+            pytest.fail('file with "unsafe" symlink was copied')
 
-    def test_200_timezone(self):
+    async def test_200_timezone(
+        self, testvm1: "AsyncVM", template: str
+    ) -> None:
         """Test whether timezone setting is properly propagated to the VM"""
-        if "whonix" in self.template:
-            self.skipTest("Timezone propagation disabled on Whonix templates")
+        if "whonix" in template:
+            pytest.skip("Timezone propagation disabled on Whonix templates")
 
-        self.loop.run_until_complete(self.testvm1.start())
-        vm_tz, _ = self.loop.run_until_complete(
-            self.testvm1.run_for_stdio("date +%Z")
-        )
+        await testvm1.start()
+        vm_tz, _ = await testvm1.run_for_stdio("date +%Z")
         dom0_tz = subprocess.check_output(["date", "+%Z"])
-        self.assertEqual(vm_tz.strip(), dom0_tz.strip())
+        assert vm_tz.strip() == dom0_tz.strip()
 
         # Check if reverting back to UTC works
-        vm_tz, _ = self.loop.run_until_complete(
-            self.testvm1.run_for_stdio("TZ=UTC date +%Z")
-        )
-        self.assertEqual(vm_tz.strip(), b"UTC")
+        vm_tz, _ = await testvm1.run_for_stdio("TZ=UTC date +%Z")
+        assert vm_tz.strip() == b"UTC"
 
-    def test_210_time_sync(self):
+    # admin_app puts the clockvm back after the test
+    @pytest.mark.usefixtures("allow_global_changes")
+    async def test_210_time_sync(
+        self,
+        admin_app: "AsyncQubes",
+        testvm1: "AsyncVM",
+        testvm2: "AsyncVM",
+        template: str,
+    ) -> None:
         """Test time synchronization mechanism"""
-        if self.template.startswith("whonix-"):
-            self.skipTest("qvm-sync-clock disabled for Whonix VMs")
-        self.loop.run_until_complete(
-            asyncio.gather(self.testvm1.start(), self.testvm2.start())
-        )
+        require_networking(admin_app)
+        if template.startswith("whonix-"):
+            pytest.skip("qvm-sync-clock disabled for Whonix VMs")
+        await testvm1.start()
+        await testvm2.start()
         start_time = subprocess.check_output(["date", "-u", "+%s"])
 
         try:
-            self.app.clockvm = self.testvm1
-            self.app.save()
+            admin_app.clockvm = testvm1
             # break vm and dom0 time, to check if qvm-sync-clock would fix it
             subprocess.check_call(
                 ["sudo", "date", "-s", "2001-01-01T12:34:56"],
                 stdout=subprocess.DEVNULL,
             )
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio(
-                    "date -s 2001-01-01T12:34:56", user="root"
-                )
+            await testvm2.run_for_stdio(
+                "date -s 2001-01-01T12:34:56", user="root"
             )
 
-            self.loop.run_until_complete(
-                self.testvm2.run_for_stdio("qvm-sync-clock", user="root")
-            )
+            await testvm2.run_for_stdio("qvm-sync-clock", user="root")
 
-            p = self.loop.run_until_complete(
-                asyncio.create_subprocess_exec(
-                    "sudo", "qvm-sync-clock", stdout=asyncio.subprocess.DEVNULL
-                )
+            p = await asyncio.create_subprocess_exec(
+                "sudo", "qvm-sync-clock", stdout=asyncio.subprocess.DEVNULL
             )
-            self.loop.run_until_complete(p.wait())
-            self.assertEqual(p.returncode, 0)
-            vm_time, _ = self.loop.run_until_complete(
-                self.testvm2.run_for_stdio("date -u +%s")
-            )
+            await p.wait()
+            assert p.returncode == 0
+            vm_time, _ = await testvm2.run_for_stdio("date -u +%s")
             # get current time
-            current_time, _ = self.loop.run_until_complete(
-                self.testvm1.run_for_stdio("date -u +%s")
-            )
-            self.assertAlmostEqual(int(vm_time), int(current_time), delta=30)
+            current_time, _ = await testvm1.run_for_stdio("date -u +%s")
+            assert abs(int(vm_time) - int(current_time)) <= 30
 
             dom0_time = subprocess.check_output(["date", "-u", "+%s"])
-            self.assertAlmostEqual(int(dom0_time), int(current_time), delta=30)
+            assert abs(int(dom0_time) - int(current_time)) <= 30
 
-        except:
+        except BaseException:
             # reset time to some approximation of the real time
-            subprocess.Popen(
-                ["sudo", "date", "-u", "-s", "@" + start_time.decode()]
+            subprocess.run(
+                ["sudo", "date", "-u", "-s", "@" + start_time.decode()],
+                check=False,
             )
             raise
-        finally:
-            self.app.clockvm = None
 
-    def test_250_resize_private_img(self):
+    async def test_250_resize_private_img(self, testvm1: "AsyncVM") -> None:
         """
         Test private.img resize, both offline and online
         :return:
         """
         # First offline test
-        self.loop.run_until_complete(
-            self.testvm1.storage.resize("private", 4 * 1024**3)
-        )
-        self.loop.run_until_complete(self.testvm1.start())
+        await asyncio.to_thread(testvm1.volumes["private"].resize, 4 * 1024**3)
+        await testvm1.start()
         df_cmd = (
-            "( df --output=size /rw || df /rw | awk '{print $2}' )|" "tail -n 1"
+            "( df --output=size /rw || df /rw | awk '{print $2}' )|tail -n 1"
         )
         # new_size in 1k-blocks
-        new_size, _ = self.loop.run_until_complete(
-            self.testvm1.run_for_stdio(df_cmd)
-        )
+        new_size, _ = await testvm1.run_for_stdio(df_cmd)
         # some safety margin for FS metadata
-        self.assertGreater(int(new_size.strip()), 3.8 * 1024**2)
+        assert int(new_size.strip()) > 3.8 * 1024**2
         # Then online test
-        self.loop.run_until_complete(
-            self.testvm1.storage.resize("private", 6 * 1024**3)
-        )
+        await asyncio.to_thread(testvm1.volumes["private"].resize, 6 * 1024**3)
         # new_size in 1k-blocks
-        new_size, _ = self.loop.run_until_complete(
-            self.testvm1.run_for_stdio(df_cmd)
-        )
+        new_size, _ = await testvm1.run_for_stdio(df_cmd)
         # some safety margin for FS metadata
-        self.assertGreater(int(new_size.strip()), 5.7 * 1024**2)
+        assert int(new_size.strip()) > 5.7 * 1024**2
 
-    @unittest.skipUnless(
-        spawn.find_executable("xdotool"), "xdotool not installed"
-    )
-    def test_300_bug_1028_gui_memory_pinning(self):
+    @needs_xdotool
+    async def test_300_bug_1028_gui_memory_pinning(
+        self,
+        request: pytest.FixtureRequest,
+        testvm1: "AsyncVM",
+        template: str,
+        service_procs: list[ServiceProc],
+    ) -> None:
         """
         If VM window composition buffers are relocated in memory, GUI will
         still use old pointers and will display old pages
         :return:
         """
-
-        # this test does too much asynchronous operations,
-        # so let's rewrite it as a coroutine and call it as such
-        return self.loop.run_until_complete(
-            self._test_300_bug_1028_gui_memory_pinning()
-        )
-
-    async def _test_300_bug_1028_gui_memory_pinning(self):
-        self.testvm1.memory = 800
-        self.testvm1.maxmem = 800
+        testvm1.memory = 800
+        testvm1.maxmem = 800
 
         # exclude from memory balancing
-        self.testvm1.features["service.meminfo-writer"] = False
+        testvm1.features["service.meminfo-writer"] = False
         # prevent Whonix startup notifications from interfering
-        self.testvm1.features["service.whonix-tor-disable"] = True
-        await self.testvm1.start()
+        testvm1.features["service.whonix-tor-disable"] = True
+        await testvm1.start()
         # avoid whonix wizard showing up
-        if "whonix" in self.template:
-            await self.testvm1.run_for_stdio(
+        if "whonix" in template:
+            await testvm1.run_for_stdio(
                 "touch /var/lib/whonix/do_once/whonixsetup.done",
                 user="root",
             )
-        await self.wait_for_session(self.testvm1)
+        await qubes.tests.wait_for_session(testvm1)
 
         # and allow large map count
-        await self.testvm1.run(
-            "echo 256000 > /proc/sys/vm/max_map_count", user="root"
+        service_procs.append(
+            await testvm1.run(
+                "echo 256000 > /proc/sys/vm/max_map_count",
+                user="root",
+                stdin=None,
+                stdout=None,
+                stderr=None,
+            )
         )
 
         allocator_c = """
@@ -758,27 +761,27 @@ int main(int argc, char **argv) {
 }
 """
 
-        await self.testvm1.run_for_stdio(
+        await testvm1.run_for_stdio(
             "cat > allocator.c", input=allocator_c.encode()
         )
 
         try:
-            await self.testvm1.run_for_stdio("gcc allocator.c -o allocator")
+            await testvm1.run_for_stdio("gcc allocator.c -o allocator")
         except subprocess.CalledProcessError as e:
-            self.skipTest("allocator compile failed: {}".format(e.stderr))
+            pytest.skip("allocator compile failed: {}".format(e.stderr))
 
         # drop caches to have even more memory pressure
-        await self.testvm1.run_for_stdio(
+        await testvm1.run_for_stdio(
             "echo 3 > /proc/sys/vm/drop_caches", user="root"
         )
 
         # now fragment all free memory
-        stdout, _ = await self.testvm1.run_for_stdio(
+        stdout, _ = await testvm1.run_for_stdio(
             "grep ^MemFree: /proc/meminfo|awk '{print $2}'"
         )
         memory_pages = int(stdout) // 4  # 4k pages
 
-        alloc1 = await self.testvm1.run(
+        alloc1 = await testvm1.run(
             "ulimit -l unlimited; exec /home/user/allocator {}".format(
                 memory_pages
             ),
@@ -787,6 +790,10 @@ int main(int argc, char **argv) {
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        service_procs.append(alloc1)
+        assert alloc1.stdin is not None
+        assert alloc1.stdout is not None
+        assert alloc1.stderr is not None
 
         # wait for memory being allocated; can't use just .read(), because EOF
         # passing is unreliable while the process is still running
@@ -805,19 +812,26 @@ int main(int argc, char **argv) {
             #
             # stderr isn't always read, because on not-failed run, the process
             # is still running, so stderr.read() will wait (indefinitely).
-            self.assertIn(b"Stage3", alloc_out, (await alloc1.stderr.read()))
+            assert b"Stage3" in alloc_out, await alloc1.stderr.read()
 
         # now, launch some window - it should get fragmented composition buffer
         # it is important to have some changing content there, to generate
         # content update events (aka damage notify)
-        proc = await self.testvm1.run("xterm -maximized -e top -d 5")
+        proc = await testvm1.run(
+            "xterm -maximized -e top -d 5",
+            stdin=None,
+            stdout=None,
+            stderr=None,
+        )
+        service_procs.append(proc)
 
         if proc.returncode is not None:
-            self.fail("xterm failed to start")
+            pytest.fail("xterm failed to start")
         # get window ID
-        winid = await self.wait_for_window_coro(
-            self.testvm1.name + ":xterm", search_class=True
+        winid = await qubes.tests.wait_for_window(
+            testvm1.name + ":xterm", search_class=True
         )
+        assert winid is not None
         xprop = await asyncio.to_thread(
             subprocess.check_output,
             ["xprop", "-notype", "-id", winid, "_QUBES_VMWINDOWID"],
@@ -828,18 +842,21 @@ int main(int argc, char **argv) {
         alloc1.stdin.write(b"\n")
         await alloc1.stdin.drain()
         await alloc1.wait()
-        await self.testvm1.run_for_stdio(
+        await testvm1.run_for_stdio(
             "echo 1 > /proc/sys/vm/compact_memory", user="root"
         )
 
         # now window may be already "broken"; to be sure, allocate (=zero)
         # some memory
-        alloc2 = await self.testvm1.run(
+        alloc2 = await testvm1.run(
             "ulimit -l unlimited; /home/user/allocator {}".format(memory_pages),
             user="root",
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=None,
         )
+        service_procs.append(alloc2)
+        assert alloc2.stdout is not None
         await alloc2.stdout.read(len("Stage1\n"))
 
         # wait for damage notify - top updates every 5 sec
@@ -851,7 +868,7 @@ int main(int argc, char **argv) {
         # now take screenshot of the window, from dom0 and VM
         # choose pnm format, as it doesn't have any useless metadata - easy
         # to compare
-        vm_image, _ = await self.testvm1.run_for_stdio(
+        vm_image, _ = await testvm1.run_for_stdio(
             "gm import -window {} rgba:-".format(vm_winid)
         )
 
@@ -866,29 +883,30 @@ int main(int argc, char **argv) {
         await proc.wait()
 
         if vm_image != dom0_image:
-            file_basename = f"/tmp/window-dump-{self.id()}-"
-            with open(file_basename + "vm", "wb") as f:
-                f.write(vm_image)
-            with open(file_basename + "dom0", "wb") as f:
-                f.write(dom0_image)
-            self.fail(
-                f"Dom0 window doesn't match VM window content, saved to {file_basename}*"
+            test_id = qubes.tests.plugin.legacy_test_name(request.node)
+            file_basename = f"/tmp/window-dump-{test_id}-"
+            with open(file_basename + "vm", "wb") as file:
+                file.write(vm_image)
+            with open(file_basename + "dom0", "wb") as file:
+                file.write(dom0_image)
+            pytest.fail(
+                "Dom0 window doesn't match VM window content, saved to "
+                f"{file_basename}*"
             )
 
-    @unittest.skipUnless(
-        spawn.find_executable("xdotool"), "xdotool not installed"
-    )
-    def test_400_long_window_title(self):
-        self.loop.run_until_complete(self._test_400_long_window_title(False))
+    @needs_xdotool
+    async def test_400_long_window_title(self, testvm1: "AsyncVM") -> None:
+        await self._test_400_long_window_title(testvm1, False)
 
-    def test_401_long_window_title_utf8(self):
-        self.loop.run_until_complete(self._test_400_long_window_title(True))
+    async def test_401_long_window_title_utf8(self, testvm1: "AsyncVM") -> None:
+        await self._test_400_long_window_title(testvm1, True)
 
-    async def get_full_title(self, title):
+    @staticmethod
+    async def get_full_title(title: str) -> str:
         title_part = title[:32]
-        await self.wait_for_window_coro(title_part)
+        await qubes.tests.wait_for_window(title_part)
         await asyncio.sleep(0.5)
-        title = subprocess.check_output(
+        output = subprocess.check_output(
             [
                 "xdotool",
                 "search",
@@ -897,21 +915,28 @@ int main(int argc, char **argv) {
                 "getwindowname",
             ]
         )
-        return title.decode().strip()
+        return output.decode().strip()
 
-    async def _test_400_long_window_title(self, utf8=False):
+    async def _test_400_long_window_title(
+        self, testvm1: "AsyncVM", utf8: bool = False
+    ) -> None:
         if utf8:
-            self.testvm1.features["gui-allow-utf8-titles"] = "1"
+            testvm1.features["gui-allow-utf8-titles"] = "1"
         else:
             # don't rely on global default
-            self.testvm1.features["gui-allow-utf8-titles"] = ""
-        await self.testvm1.start()
-        await self.wait_for_session(self.testvm1)
+            testvm1.features["gui-allow-utf8-titles"] = ""
+        await testvm1.start()
+        await qubes.tests.wait_for_session(testvm1)
         title = "B" * 120
-        p = await self.testvm1.run(f"zenity --title={title} --info")
+        p = await testvm1.run(
+            f"zenity --title={title} --info",
+            stdin=None,
+            stdout=None,
+            stderr=None,
+        )
         try:
             dom0_title = await self.get_full_title(title)
-            self.assertEqual(dom0_title, title)
+            assert dom0_title == title
         finally:
             try:
                 p.terminate()
@@ -921,13 +946,18 @@ int main(int argc, char **argv) {
 
         title = "A" * 128
         if utf8:
-            truncated_title = title[:124] + "\u2026"
+            truncated_title = title[:124] + "…"
         else:
             truncated_title = title[:124] + "..."
-        p = await self.testvm1.run(f"zenity --title={title} --info")
+        p = await testvm1.run(
+            f"zenity --title={title} --info",
+            stdin=None,
+            stdout=None,
+            stderr=None,
+        )
         try:
             dom0_title = await self.get_full_title(title)
-            self.assertEqual(dom0_title, truncated_title)
+            assert dom0_title == truncated_title
         finally:
             try:
                 p.terminate()
@@ -935,174 +965,100 @@ int main(int argc, char **argv) {
             except ProcessLookupError:  # already dead
                 pass
 
-    def test_500_gui_agent_env_sync(self):
+    async def test_500_gui_agent_env_sync(
+        self, admin_app: "AsyncQubes", template: str
+    ) -> None:
         # Create a StandaloneVM so changes made to it will survive a reboot
-        self.env_sync_vm = self.app.add_new_vm(
-            qubes.vm.standalonevm.StandaloneVM,
-            label="red",
-            name=self.make_vm_name("envsync"),
+        name = qubes.tests.VMPREFIX + "envsync"
+        await asyncio.to_thread(
+            admin_app.app.clone_vm, template, name, new_cls="StandaloneVM"
         )
-        self.env_sync_vm.clone_properties(self.app.domains[self.template])
-        self.env_sync_vm.features.update(
-            self.app.domains[self.template].features
-        )
-        self.loop.run_until_complete(
-            self.env_sync_vm.clone_disk_files(self.app.domains[self.template])
-        )
-        self.env_sync_vm.provides_network = True
-        self.app.save()
+        env_sync_vm = admin_app.domains[name]
+        # like make_vm: keep its logs after its removal
+        env_sync_vm.features["no-logs-cleanup"] = True
+        env_sync_vm.provides_network = True
 
         # Create a user environment generator and profile script that will
         # both modify the same environment variable
-        self.loop.run_until_complete(self.env_sync_vm.start())
-        self.assertEqual(self.env_sync_vm.get_power_state(), "Running")
-        self.loop.run_until_complete(self.wait_for_session(self.env_sync_vm))
+        await env_sync_vm.start()
+        assert env_sync_vm.get_power_state() == "Running"
+        await qubes.tests.wait_for_session(env_sync_vm)
 
         try:
-            self.loop.run_until_complete(
-                self.env_sync_vm.run_for_stdio(
-                    "printf '%s\\n' "
-                    + "'#!/bin/bash' "
-                    + "'echo QUBES_ENV_TEST=first' "
-                    + "| tee "
-                    + "/usr/lib/systemd/user-environment-generators/90-test",
-                    user="root",
-                )
+            await env_sync_vm.run_for_stdio(
+                "printf '%s\\n' "
+                + "'#!/bin/bash' "
+                + "'echo QUBES_ENV_TEST=first' "
+                + "| tee "
+                + "/usr/lib/systemd/user-environment-generators/90-test",
+                user="root",
             )
         except subprocess.CalledProcessError:
-            self.fail("cannot create user environment generator")
+            pytest.fail("cannot create user environment generator")
 
         try:
-            self.loop.run_until_complete(
-                self.env_sync_vm.run_for_stdio(
-                    "printf '%s\\n' "
-                    + "'#!/bin/bash' "
-                    + "'QUBES_ENV_TEST=\"${QUBES_ENV_TEST}:second\"' "
-                    + "'export QUBES_ENV_TEST' "
-                    + "| tee /etc/profile.d/ztest.sh",
-                    user="root",
-                )
+            await env_sync_vm.run_for_stdio(
+                "printf '%s\\n' "
+                + "'#!/bin/bash' "
+                + "'QUBES_ENV_TEST=\"${QUBES_ENV_TEST}:second\"' "
+                + "'export QUBES_ENV_TEST' "
+                + "| tee /etc/profile.d/ztest.sh",
+                user="root",
             )
         except subprocess.CalledProcessError:
-            self.fail("cannot create profile.d script")
+            pytest.fail("cannot create profile.d script")
 
         try:
-            self.loop.run_until_complete(
-                self.env_sync_vm.run_for_stdio(
-                    "chmod +x "
-                    + "/usr/lib/systemd/user-environment-generators/90-test "
-                    + "/etc/profile.d/ztest.sh",
-                    user="root",
-                )
+            await env_sync_vm.run_for_stdio(
+                "chmod +x "
+                + "/usr/lib/systemd/user-environment-generators/90-test "
+                + "/etc/profile.d/ztest.sh",
+                user="root",
             )
         except subprocess.CalledProcessError:
-            self.fail("cannot mark scripts executable")
+            pytest.fail("cannot mark scripts executable")
 
-        self.loop.run_until_complete(self.env_sync_vm.shutdown(wait=True))
-        self.assertEqual(self.env_sync_vm.get_power_state(), "Halted")
+        await env_sync_vm.shutdown(wait=True)
+        assert env_sync_vm.get_power_state() == "Halted"
 
         # Get the value of QUBES_ENV_TEST from a user session and ensure it is
         # equal to 'first:second', indicating that the environment has been
         # synced from systemd into the session
-        self.loop.run_until_complete(self.env_sync_vm.start())
-        self.assertEqual(self.env_sync_vm.get_power_state(), "Running")
-        self.loop.run_until_complete(self.wait_for_session(self.env_sync_vm))
+        await env_sync_vm.start()
+        assert env_sync_vm.get_power_state() == "Running"
+        await qubes.tests.wait_for_session(env_sync_vm)
 
         try:
-            stdout, _ = self.loop.run_until_complete(
-                self.env_sync_vm.run_for_stdio('printf "%s" "$QUBES_ENV_TEST"')
+            stdout, _ = await env_sync_vm.run_for_stdio(
+                'printf "%s" "$QUBES_ENV_TEST"'
             )
         except subprocess.CalledProcessError as e:
-            self.fail(
+            pytest.fail(
                 "could not get value of QUBES_ENV_TEST variable: {}".format(
                     e.stderr
                 )
             )
         if stdout != b"first:second":
-            self.fail(
+            pytest.fail(
                 "unexpected QUBES_ENV_TEST value from session, "
-                + 'got "{}", expected "b\'first:second\'"'.format(stdout)
+                + 'got "{!r}", expected "b\'first:second\'"'.format(stdout)
             )
 
         ## Make sure the systemd user manager has the variable set properly too
         try:
-            stdout, _ = self.loop.run_until_complete(
-                self.env_sync_vm.run_for_stdio(
-                    "systemctl --user show-environment "
-                    + "| grep '^QUBES_ENV_TEST=' "
-                    + "| cut -d'=' -f2"
-                    + "| tr -d '\\n'"
-                )
+            stdout, _ = await env_sync_vm.run_for_stdio(
+                "systemctl --user show-environment "
+                + "| grep '^QUBES_ENV_TEST=' "
+                + "| cut -d'=' -f2"
+                + "| tr -d '\\n'"
             )
         except subprocess.CalledProcessError as e:
-            self.fail(
+            pytest.fail(
                 "could not get value of QUBES_ENV_TEST from systemd user "
                 + "manager: {}".format(e.stderr)
             )
         if stdout != b"first:second":
-            self.fail(
+            pytest.fail(
                 "unexpected QUBES_ENV_TEST value from systemd user manager, "
-                + 'got "{}", expected "b\'first:second\'"'.format(stdout)
+                + 'got "{!r}", expected "b\'first:second\'"'.format(stdout)
             )
-
-
-class TC_10_Generic(qubes.tests.SystemTestCase):
-    def setUp(self):
-        super(TC_10_Generic, self).setUp()
-        self.init_default_template()
-        self.vm = self.app.add_new_vm(
-            qubes.vm.appvm.AppVM,
-            name=self.make_vm_name("vm"),
-            label="red",
-            template=self.app.default_template,
-        )
-        self.loop.run_until_complete(self.vm.create_on_disk())
-        self.app.save()
-        self.vm = self.app.domains[self.vm.qid]
-
-    def test_000_anyvm_deny_dom0(self):
-        """@anyvm in policy should not match dom0"""
-        flagfile = "/tmp/test-anyvmdeny-flag"
-        if os.path.exists(flagfile):
-            os.remove(flagfile)
-
-        self.create_local_file(
-            "/etc/qubes-rpc/test.AnyvmDeny",
-            "#!/bin/sh\ntouch {}\necho service output\n".format(flagfile),
-        )
-        os.chmod("/etc/qubes-rpc/test.AnyvmDeny", 0o755)
-
-        self.loop.run_until_complete(self.vm.start())
-        with self.qrexec_policy("test.AnyvmDeny", self.vm, "@anyvm"):
-            with self.assertRaises(
-                subprocess.CalledProcessError, msg="@anyvm matched dom0"
-            ) as e:
-                self.loop.run_until_complete(
-                    self.vm.run_for_stdio(
-                        "/usr/lib/qubes/qrexec-client-vm dom0 test.AnyvmDeny"
-                    )
-                )
-            stdout = e.exception.output
-            stderr = e.exception.stderr
-        self.assertFalse(
-            os.path.exists(flagfile),
-            "Flag file created (service was run) even though should be denied,"
-            " qrexec-client-vm output: {} {}".format(stdout, stderr),
-        )
-
-
-def create_testcases_for_templates():
-    yield from qubes.tests.create_testcases_for_templates(
-        "TC_20_NonAudio",
-        TC_20_NonAudio,
-        qubes.tests.SystemTestCase,
-        module=sys.modules[__name__],
-    )
-
-
-def load_tests(loader, tests, pattern):
-    tests.addTests(loader.loadTestsFromNames(create_testcases_for_templates()))
-    return tests
-
-
-qubes.tests.maybe_create_testcases_on_import(create_testcases_for_templates)
