@@ -22,7 +22,6 @@
 
 import os
 import subprocess
-import time
 import unittest
 
 import qubes.devices
@@ -51,7 +50,6 @@ class TC_00_Devices_PCI(qubes.tests.SystemTestCase):
             )
             self.vm.virt_mode = "hvm"
             self.loop.run_until_complete(self.vm.create_on_disk())
-            self.vm.features["pci-no-strict-reset/" + pcidev] = True
             self.app.save()
 
     @unittest.expectedFailure
@@ -81,17 +79,17 @@ class TC_00_Devices_PCI(qubes.tests.SystemTestCase):
         dev_col = self.vm.devices["pci"]
         if required:
             assert assigned
-        self.assertTrue(attached == device in dev_col.get_attached_devices())
-        self.assertTrue(assigned == device in dev_col.get_assigned_devices())
-        self.assertTrue(
-            required
-            == device
-            in dev_col.get_assigned_devices(required_only=True)
+        self.assertEqual(attached, device in dev_col.get_attached_devices())
+        self.assertEqual(assigned, device in dev_col.get_assigned_devices())
+        self.assertEqual(
+            required,
+            device in dev_col.get_assigned_devices(required_only=True),
         )
         dedicated = assigned or attached
-        self.assertTrue(dedicated == device in dev_col.get_dedicated_devices())
+        self.assertEqual(dedicated, device in dev_col.get_dedicated_devices())
 
-    def test_010_assign_offline(self):
+    def test_010_assign_offline(self) -> None:
+        """a device assigned to a halted qube is attached at its start"""
         dev_col = self.vm.devices["pci"]
         self.assertDeviceIs(
             self.dev, attached=False, assigned=False, required=False
@@ -105,86 +103,99 @@ class TC_00_Devices_PCI(qubes.tests.SystemTestCase):
 
         self.loop.run_until_complete(self.vm.start())
         self.assertDeviceIs(
-            self.dev, attached=True, assigned=False, required=True
+            self.dev, attached=True, assigned=True, required=True
         )
 
         stdout, _ = self.loop.run_until_complete(self.vm.run_for_stdio("lspci"))
         self.assertIn(self.dev.description, stdout.decode())
 
-    def test_011_attach_offline_temp_fail(self):
+    def test_011_attach_offline_temp_fail(self) -> None:
+        """attach to a halted qube: refused as unsupported, not as halted"""
         dev_col = self.vm.devices["pci"]
         self.assertDeviceIs(
             self.dev, attached=False, assigned=False, required=False
         )
         self.assignment = self.assignment.clone(mode="manual")
-        with self.assertRaises(qubes.exc.QubesVMNotRunningError):
+        with self.assertRaises(qubes.exc.QubesValueError):
             self.loop.run_until_complete(dev_col.attach(self.assignment))
+        self.assertDeviceIs(
+            self.dev, attached=False, assigned=False, required=False
+        )
 
-    def test_020_attach_online_persistent(self):
+    def test_020_assign_online(self) -> None:
+        """assigning a device to a running qube does not attach it"""
         self.loop.run_until_complete(self.vm.start())
         dev_col = self.vm.devices["pci"]
         self.assertDeviceIs(
             self.dev, attached=False, assigned=False, required=False
         )
 
-        self.loop.run_until_complete(dev_col.attach(self.assignment))
+        self.loop.run_until_complete(dev_col.assign(self.assignment))
+        self.assertDeviceIs(
+            self.dev, attached=False, assigned=True, required=True
+        )
+
+        stdout, _ = self.loop.run_until_complete(self.vm.run_for_stdio("lspci"))
+        self.assertNotIn(self.dev.description, stdout.decode())
+
+    def test_021_persist_detach_online_fail(self) -> None:
+        """a required device cannot be detached from a running qube"""
+        dev_col = self.vm.devices["pci"]
+        self.assertDeviceIs(
+            self.dev, attached=False, assigned=False, required=False
+        )
+        self.loop.run_until_complete(dev_col.assign(self.assignment))
+        self.app.save()
+        self.loop.run_until_complete(self.vm.start())
+        with self.assertRaises(qubes.exc.QubesVMNotHaltedError):
+            self.loop.run_until_complete(dev_col.detach(self.assignment))
         self.assertDeviceIs(
             self.dev, attached=True, assigned=True, required=True
         )
 
-        # give VM kernel some time to discover new device
-        time.sleep(1)
-        stdout, _ = self.loop.run_until_complete(self.vm.run_for_stdio("lspci"))
-        self.assertIn(self.dev.description, stdout.decode())
-
-    def test_021_persist_detach_online_fail(self):
-        dev_col = self.vm.devices["pci"]
-        self.assertDeviceIs(
-            self.dev, attached=False, assigned=False, required=False
-        )
-        self.loop.run_until_complete(dev_col.attach(self.assignment))
-        self.app.save()
-        self.loop.run_until_complete(self.vm.start())
-        with self.assertRaises(qubes.exc.QubesVMNotHaltedError):
-            self.loop.run_until_complete(
-                self.vm.devices["pci"].detach(self.assignment)
-            )
-
-    def test_030_persist_attach_detach_offline(self):
+    def test_030_assign_unassign_offline(self) -> None:
+        """assign and unassign a device of a halted qube"""
         dev_col = self.vm.devices["pci"]
         self.assertDeviceIs(
             self.dev, attached=False, assigned=False, required=False
         )
 
-        self.loop.run_until_complete(dev_col.attach(self.assignment))
+        self.loop.run_until_complete(dev_col.assign(self.assignment))
         self.app.save()
         self.assertDeviceIs(
             self.dev, attached=False, assigned=True, required=True
         )
 
-        self.loop.run_until_complete(dev_col.detach(self.assignment))
+        self.loop.run_until_complete(dev_col.unassign(self.assignment))
         self.assertDeviceIs(
             self.dev, attached=False, assigned=False, required=False
         )
 
-    def test_031_attach_detach_online_temp(self):
+    def test_031_attach_online_refused(self) -> None:
+        """PCI devices cannot be attached to a running qube"""
         dev_col = self.vm.devices["pci"]
         self.loop.run_until_complete(self.vm.start())
         self.assignment = self.assignment.clone(mode="manual")
+        with self.assertRaises(qubes.exc.QubesValueError):
+            self.loop.run_until_complete(dev_col.attach(self.assignment))
         self.assertDeviceIs(
             self.dev, attached=False, assigned=False, required=False
         )
 
-        self.loop.run_until_complete(dev_col.attach(self.assignment))
+    def test_032_unassign_detach_online(self) -> None:
+        """a device unassigned from a running qube can be detached"""
+        # Fails in a nested Xen test system: `xl pci-list` of the qube is
+        # empty (the device is under its stubdomain), so qubesd skips the
+        # detach. Bring it up in the PR discussion.
+        dev_col = self.vm.devices["pci"]
+        self.loop.run_until_complete(dev_col.assign(self.assignment))
+        self.app.save()
+        self.loop.run_until_complete(self.vm.start())
+        self.loop.run_until_complete(dev_col.unassign(self.assignment))
         self.assertDeviceIs(
             self.dev, attached=True, assigned=False, required=False
         )
 
-        # give VM kernel some time to discover new device
-        time.sleep(1)
-        stdout, _ = self.loop.run_until_complete(self.vm.run_for_stdio("lspci"))
-
-        self.assertIn(self.dev.description, stdout.decode())
         self.loop.run_until_complete(dev_col.detach(self.assignment))
         self.assertDeviceIs(
             self.dev, attached=False, assigned=False, required=False
