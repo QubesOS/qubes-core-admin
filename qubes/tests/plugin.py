@@ -565,6 +565,10 @@ class PrivateQubesd:
                 if app is not None:
                     app.close()
             self._app = self._host_app = None
+            # like SystemTestCase.cleanup_gc(): also when the leak checks do
+            # not run (a failed test), the next qubesd must not use the
+            # closed app
+            qubes.api.internal.SystemInfoCache.cache_for_app = None
             for patch in reversed(self._patches):
                 patch.stop()
             self._patches.clear()
@@ -810,6 +814,14 @@ def _check_loop(
         )
 
 
+def _safe_repr(obj: object) -> str:
+    """Return repr() of obj, also for a half-removed qube without a name"""
+    try:
+        return repr(obj)
+    except Exception:  # pylint: disable=broad-exception-caught
+        return "<{} at {:#x}>".format(type(obj).__name__, id(obj))
+
+
 def _check_objects(
     item: pytest.Item, state: _LeakState, problems: list[str]
 ) -> None:
@@ -827,8 +839,8 @@ def _check_objects(
     if not leaked:
         return
     lines = [
-        "  {!r} referenced by: {}".format(
-            obj,
+        "  {} referenced by: {}".format(
+            _safe_repr(obj),
             ", ".join(
                 [
                     type(ref).__name__
