@@ -248,6 +248,21 @@ def _restore_qubesd_state(was_running: bool) -> None:
 _qubesd_state = pytest.StashKey[dict[str, bool]]()
 
 
+def _remove_leftovers() -> None:
+    """Remove the libvirt domains and disks left by killed runs of tests
+    running their own qubesd.
+
+    Keep those of the qubes in the system qubes.xml. Creating qubes of the same
+    names would fail otherwise.
+    """
+    if os.geteuid() != 0:
+        return
+    qubes.tests.remove_test_vm_leftovers(
+        [qubes.tests.VMPREFIX, qubes.tests.CLSVMPREFIX],
+        keep=qubes.tests.system_qube_names(),
+    )
+
+
 # a hook, not a fixture: it runs after the skip marks are checked, and before
 # the fixtures of the test, which may use qubesd
 def pytest_runtest_setup(item: pytest.Item) -> None:
@@ -272,6 +287,9 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
             "a qubesd not started by systemd runs, stop it first",
             returncode=pytest.ExitCode.USAGE_ERROR,
         )
+    if use == "system" and not state.get("leftovers_removed"):
+        state["leftovers_removed"] = True
+        _remove_leftovers()
 
 
 # a wrapper: also when an interrupt stops the session fixtures teardown

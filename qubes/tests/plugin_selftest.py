@@ -33,6 +33,7 @@ from typing import TypedDict
 import pytest
 
 import qubes
+import qubes.config
 import qubes.tests.conftest
 import qubes.tests.plugin
 
@@ -511,7 +512,13 @@ class TC_10_System:
 
 
 # only for tests stopping at collection: nothing else works like dom0
-FORCE_DOM0 = "import qubes.tests\nqubes.tests.in_dom0 = True\n"
+# (with the system qubesd: no cleanup of real test qube leftovers)
+FORCE_DOM0 = """\
+import qubes.tests
+qubes.tests.in_dom0 = True
+import qubes.tests.conftest
+qubes.tests.conftest._remove_leftovers = lambda: None
+"""
 
 # for samples defining admin_app themselves (the CI has no qubesadmin)
 NO_ADMIN_PLUGIN_NEEDED = """
@@ -854,3 +861,91 @@ def test_070_make_vm_only_outside_dom0(tmp_path: Path) -> None:
     )
     assert rc == 0, out
     assert list(results.values()) == ["skipped"], out
+
+
+def test_072_leftovers_keep(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """leftover removal spares the qubes to keep, also their LVM volumes"""
+    removed: dict[str, list[str]] = {"libvirt": [], "lvm": []}
+
+    class Dom:
+        """A libvirt domain"""
+
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def name(self) -> str:
+            """Its name"""
+            return self._name
+
+    class Conn:
+        """A libvirt connection"""
+
+        @staticmethod
+        def listAllDomains() -> list[Dom]:  # pylint: disable=invalid-name
+            """The domains"""
+            return [Dom("test-inst-gone"), Dom("test-inst-kept")]
+
+        def close(self) -> None:
+            """Close it"""
+
+    monkeypatch.setattr(
+        qubes.tests.libvirt, "open", lambda uri: Conn(), raising=False
+    )
+    monkeypatch.setattr(
+        qubes.tests,
+        "_remove_vm_libvirt",
+        lambda dom: removed["libvirt"].append(dom.name()),
+    )
+    monkeypatch.setattr(qubes.config, "qubes_base_dir", str(tmp_path))
+    appvms = tmp_path / qubes.config.system_path["qubes_appvms_dir"]
+    for name in ("test-inst-gone", "test-inst-kept", "work"):
+        (appvms / name).mkdir(parents=True)
+    monkeypatch.setattr(
+        qubes.tests.subprocess,
+        "check_output",
+        lambda cmd: b"qubes_dom0/vm-test-inst-gone-private\n"
+        b"qubes_dom0/vm-test-inst-kept-private\n"
+        b"qubes_dom0/vm-work-private\n",
+    )
+    monkeypatch.setattr(
+        qubes.tests.subprocess,
+        "check_call",
+        lambda cmd, **kwargs: removed["lvm"].extend(cmd[3:]),
+    )
+    qubes.tests.remove_test_vm_leftovers(
+        ["test-inst-"], keep={"test-inst-kept", "work"}
+    )
+    assert removed["libvirt"] == ["test-inst-gone"]
+    assert sorted(p.name for p in appvms.iterdir()) == [
+        "test-inst-kept",
+        "work",
+    ]
+    assert removed["lvm"] == ["qubes_dom0/vm-test-inst-gone-private"]
+
+
+def test_073_system_qube_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """the names of the qubes are read from the system qubes.xml"""
+    monkeypatch.setattr(qubes.config, "qubes_base_dir", str(tmp_path))
+    (tmp_path / qubes.config.system_path["qubes_store_filename"]).write_text(
+        """\
+<qubes version="3.0">
+  <properties><property name="default_netvm">sys-net</property></properties>
+  <domains>
+    <domain id="domain-0" class="AdminVM">
+      <properties><property name="name">dom0</property></properties>
+    </domain>
+    <domain id="domain-1" class="AppVM">
+      <properties>
+        <property name="label">red</property>
+        <property name="name">test-inst-kept</property>
+      </properties>
+    </domain>
+  </domains>
+</qubes>
+"""
+    )
+    assert qubes.tests.system_qube_names() == {"dom0", "test-inst-kept"}
