@@ -1519,8 +1519,11 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                         "- hardware does not support IOMMU/VT-d/AMD-Vi"
                     )
                 self.log.error("Start failed: %s", str(exc))
+                reason = (
+                    str(exc).encode("ascii", "backslashreplace").decode("ascii")
+                )
                 await self.fire_event_async(
-                    "domain-start-failed", reason=str(exc)
+                    "domain-start-failed", reason=reason
                 )
                 await self.storage.stop()
                 raise exc
@@ -1578,9 +1581,12 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
             except Exception as exc:  # pylint: disable=bare-except
                 self.log.error("Start failed: %s", str(exc))
+                reason = (
+                    str(exc).encode("ascii", "backslashreplace").decode("ascii")
+                )
                 # let anyone receiving domain-pre-start know that startup failed
                 await self.fire_event_async(
-                    "domain-start-failed", reason=str(exc)
+                    "domain-start-failed", reason=reason
                 )
                 # This avoids losing the exception if an exception is
                 # raised in self.kill(), because the vm is not
