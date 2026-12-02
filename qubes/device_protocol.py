@@ -929,6 +929,8 @@ class DeviceInfo(VirtualDevice):
     # Device classes a device of this class can be a child of, `()` if none:
     # `None`: unknown, any.
     PARENT_CLASSES: Optional[Tuple[str, ...]] = None
+    # Can be used by backend qube (e.g. mounted)
+    LOCAL_USAGE: bool = False
 
     def __init__(
         self,

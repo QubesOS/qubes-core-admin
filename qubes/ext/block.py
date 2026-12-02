@@ -62,6 +62,7 @@ class BlockDevice(qubes.device_protocol.DeviceInfo):
     FORCE_SUPPORTED = True
     # a class whose devices expose block devices goes here
     PARENT_CLASSES = ("block", "usb")
+    LOCAL_USAGE = True
 
     def __init__(
         self, port: qubes.device_protocol.Port, exported: Optional[bool] = None
