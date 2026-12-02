@@ -1585,6 +1585,22 @@ class TC_00_Block(qubes.tests.QubesTestCase):
 
         self.assertFalse(vm.devices["block"].usage_tracking)
 
+    def test_103_untracked_local_usage(self):
+        vm = TestVM(
+            get_qdb(mode="w"),
+            domain_xml=domain_xml_template.format(""),
+        )
+        webcam = type("Webcam", (DeviceInfo,), {})
+        classes = {"block": qubes.ext.block.BlockDevice, "webcam": webcam}
+        with mock.patch("qubes.devices._device_classes", return_value=classes):
+            self.assertEqual(qubes.devices.untracked_local_usage(vm), {"block"})
+            vm.untrusted_qdb.write(
+                qubes.devices.USAGE_TRACKING_QDB_PREFIX + "/block", b"True"
+            )
+            self.assertEqual(qubes.devices.untracked_local_usage(vm), set())
+        self.assertNotIn("block", vm.devices)
+        self.assertNotIn("webcam", vm.devices)
+
     def test_110_tracking_flag_decides_a_missing_marker(self):
         for untrusted_flag, tracking, busy in (
             (b"True", True, True),

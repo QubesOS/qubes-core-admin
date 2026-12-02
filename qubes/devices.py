@@ -116,6 +116,40 @@ def qbool_untrusted_used(untrusted_used, log=None) -> bool:
         return True
 
 
+def usage_tracking(backend, devclass: str) -> bool:
+    """
+    Does *backend* maintain the ``used`` markers for *devclass*?
+
+    The backend says so by writing `USAGE_TRACKING_QDB_PREFIX` + the class name.
+    """
+    if not backend or not backend.is_running():
+        return False
+    untrusted_value = backend.untrusted_qdb.read(
+        f"{USAGE_TRACKING_QDB_PREFIX}/{devclass}"
+    )
+    if untrusted_value is None:
+        return False
+    if isinstance(untrusted_value, bytes):
+        untrusted_value = untrusted_value.decode("ascii", errors="replace")
+    try:
+        return qbool(untrusted_value.strip())
+    except QubesValueError:
+        return False
+
+
+def untracked_local_usage(backend) -> Set[str]:
+    """
+    Device classes that can be used inside *backend*, while it does
+    not report that usage.
+    """
+    return {
+        devclass
+        for devclass, cls in _device_classes().items()
+        if getattr(cls, "LOCAL_USAGE", False)
+        and not usage_tracking(backend, devclass)
+    }
+
+
 @functools.cache
 def _device_classes() -> Dict[str, Any]:
     # extensions do not change durring qubesd running
@@ -319,20 +353,7 @@ class DeviceCollection:
         The backend manifests it by writing `USAGE_TRACKING_QDB_PREFIX` +
         the class name.
         """
-        if not self._vm or not self._vm.is_running():
-            return False
-        untrusted_value = self._vm.untrusted_qdb.read(
-            f"{USAGE_TRACKING_QDB_PREFIX}/{self._bus}"
-        )
-        if untrusted_value is None:
-            return False
-        if isinstance(untrusted_value, bytes):
-            # do not raise on decoding errors
-            untrusted_value = untrusted_value.decode("ascii", errors="replace")
-        try:
-            return qbool(untrusted_value.strip())
-        except QubesValueError:
-            return False
+        return usage_tracking(self._vm, self._bus)
 
     async def attach(self, assignment: DeviceAssignment):
         """
