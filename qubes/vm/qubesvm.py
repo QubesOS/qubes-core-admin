@@ -1493,8 +1493,10 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
     async def notify_failed_startup(self, exc: Exception):
         self.log.error("Start failed: %s", str(exc))
+        # event values must be ASCII; libvirt errors may be translated
+        reason = str(exc).encode("ascii", "backslashreplace").decode("ascii")
         # let anyone receiving domain-pre-start know that startup failed
-        await self.fire_event_async("domain-start-failed", reason=str(exc))
+        await self.fire_event_async("domain-start-failed", reason=reason)
 
     async def start(
         self, start_guid=True, notify_function=None, mem_required=None
