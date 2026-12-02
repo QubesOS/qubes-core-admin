@@ -3486,6 +3486,19 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
                 async with vm.change_libvirt_state(event="LIFE", wait=False):
                     pass
 
+    def test_830_start_failed_reason_ascii(self):
+        """Non-ASCII characters in a start failure reason are escaped."""
+        vm = self.get_vm()
+        with unittest.mock.patch.object(
+            vm, "fire_event_async", unittest.mock.AsyncMock()
+        ) as fire:
+            self.loop.run_until_complete(
+                vm.notify_failed_startup(Exception("domeny \u201ex\u201d"))
+            )
+        fire.assert_called_once_with(
+            "domain-start-failed", reason="domeny \\u201ex\\u201d"
+        )
+
     def test_850_lifecycle_change(self):
         """Simulate libvirt lifecycle changes with events."""
         self.loop.run_until_complete(self._test_850_lifecycle_change())
