@@ -1570,8 +1570,8 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                                 notify_function=notify_function,
                             )
 
-                qmemman_client = await asyncio.to_thread(
-                    self.request_mem, mem_required
+                qmemman_client = await _request_mem_in_thread(
+                    self, mem_required
                 )
 
                 await self.storage.start()
@@ -1581,6 +1581,10 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                     self.notify_failed_startup(exc=exc)
                 )
                 self._power_state = "Halted"
+                if qmemman_client:
+                    qmemman_client.close()
+                raise
+            except asyncio.CancelledError:
                 if qmemman_client:
                     qmemman_client.close()
                 raise
@@ -3313,6 +3317,35 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         )
         await asyncio.sleep(delay)
         await asyncio.gather(*coros)
+
+
+async def _request_mem_in_thread(
+    vm: QubesVM, mem_required: int | None
+) -> "qubes.qmemman.client.QMemmanClient | None":
+    """Run vm.request_mem() in a thread. If the caller is cancelled, the thread
+    keeps running: close the qmemman client it returns."""
+    mem_request = asyncio.create_task(
+        asyncio.to_thread(vm.request_mem, mem_required)
+    )
+    try:
+        # unlike shield(), wait() does not log the error of a request that
+        # fails after a cancel
+        await asyncio.wait([mem_request])
+    except asyncio.CancelledError:
+        mem_request.add_done_callback(_close_qmemman_client)
+        raise
+    return mem_request.result()
+
+
+def _close_qmemman_client(
+    future: "asyncio.Future[qubes.qmemman.client.QMemmanClient | None]",
+) -> None:
+    """Close the qmemman client of a memory request nobody waits for"""
+    if future.cancelled() or future.exception() is not None:
+        return
+    client = future.result()
+    if client:
+        client.close()
 
 
 def _clean_volume_config(config):
