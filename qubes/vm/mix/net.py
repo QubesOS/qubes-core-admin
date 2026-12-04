@@ -783,3 +783,39 @@ class NetVMMixin(qubes.events.Emitter):
     def has_firewall(self):
         """Return `True` if there are some vm specific firewall rules set"""
         return os.path.exists(os.path.join(self.dir_path, self.firewall_conf))
+
+    @qubes.events.handler("domain-load")
+    def on_domain_load_firewall_expire(self, event):
+        """Schedule expiration for existing firewall.xml with expire rules."""
+        # pylint: disable=unused-argument
+        if self.app.vmm.offline_mode or not self.has_firewall():
+            return
+        firewall_conf = os.path.join(self.dir_path, self.firewall_conf)
+        try:
+            with open(firewall_conf, "rb") as fh:
+                raw = fh.read()
+            if b'name="expire"' not in raw and b"name='expire'" not in raw:
+                return
+            _ = self.firewall
+        except (
+            OSError,
+            ValueError,
+            lxml.etree.XMLSyntaxError,
+            qubes.exc.QubesException,
+        ) as err:
+            self.log.warning(
+                "Failed to load expiring firewall rules from %s: %s",
+                firewall_conf,
+                str(err),
+            )
+
+    @qubes.events.handler("domain-remove-from-disk")
+    def on_domain_remove_from_disk_net(self, _event, **_kwargs):
+        if self._firewall is not None:
+            self._firewall.close()
+
+    def close(self):
+        if self._firewall is not None:
+            self._firewall.close()
+            self._firewall = None
+        super().close()
