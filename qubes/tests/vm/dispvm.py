@@ -20,12 +20,17 @@
 
 # pylint: disable=protected-access
 
+import os
+import shutil
+import tempfile
 import unittest
 from unittest import mock
 
 import asyncio
 
+import qubes.backup
 import qubes.events
+import qubes.firewall
 import qubes.vm.dispvm
 import qubes.vm.appvm
 import qubes.vm.templatevm
@@ -1023,3 +1028,204 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
         self.appvm_alt.template_for_dispvms = True
         dispvm.default_dispvm = self.appvm_alt
         dispvm.management_dispvm = self.appvm_alt
+
+
+class TC_10_DispVMFirewall(qubes.tests.QubesTestCase):
+    """Firewall inherited from the disposable template must survive
+    qubes.xml reload and be included in backups."""
+
+    def setUp(self):
+        super().setUp()
+        self.base_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.base_dir)
+        self.store = os.path.join(self.base_dir, "qubes.xml")
+        for patcher in (
+            mock.patch("qubes.config.qubes_base_dir", self.base_dir),
+            mock.patch.dict(
+                qubes.config.system_path, {"qubes_base_dir": self.base_dir}
+            ),
+            mock.patch.dict(
+                qubes.config.defaults["pool_configs"]["varlibqubes"],
+                {"dir_path": self.base_dir},
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.app = qubes.Qubes.create_empty_store(self.store, offline_mode=True)
+        self.addCleanup(self.close_app)
+        self.app.default_kernel = ""
+        self.app.default_netvm = None
+        template = self.app.add_new_vm(
+            "TemplateVM", name="test-template", label="red"
+        )
+        self.app.default_template = template
+        self.netvm = self.app.add_new_vm(
+            "AppVM",
+            name="test-netvm",
+            template=template,
+            label="red",
+            provides_network=True,
+        )
+        self.appvm = self.app.add_new_vm(
+            "AppVM",
+            name="test-dvm",
+            template=template,
+            label="red",
+            template_for_dispvms=True,
+            netvm=self.netvm,
+        )
+        del template
+        self.loop.run_until_complete(self.create_on_disk(self.appvm))
+        self.app.save()
+
+    def close_app(self):
+        if hasattr(self, "app"):
+            self.app.close()
+            del self.app
+        self.__dict__.pop("appvm", None)
+        self.__dict__.pop("netvm", None)
+
+    async def mock_coro(self, *_args, **_kwargs):
+        pass
+
+    async def create_on_disk(self, vm):
+        with mock.patch.object(vm, "storage") as mock_storage:
+            mock_storage.create.side_effect = self.mock_coro
+            await vm.create_on_disk()
+
+    def set_template_firewall(self, rules):
+        self.appvm.firewall.rules = rules
+        self.appvm.firewall.save()
+
+    def create_named(self):
+        dispvm = self.app.add_new_vm(
+            "DispVM", name="test-disp", template=self.appvm, label="red"
+        )
+        self.assertFalse(dispvm.auto_cleanup)
+        self.loop.run_until_complete(self.create_on_disk(dispvm))
+        self.app.save()
+        return dispvm.name
+
+    def create_unnamed(self):
+        with mock.patch(
+            "qubes.storage.Storage.create", side_effect=self.mock_coro
+        ):
+            dispvm = self.loop.run_until_complete(
+                qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+            )
+        self.assertTrue(dispvm.auto_cleanup)
+        return dispvm.name
+
+    def reload(self):
+        self.app.save()
+        self.close_app()
+        self.app = qubes.Qubes(self.store, offline_mode=True, lock=False)
+        self.appvm = self.app.domains["test-dvm"]
+        self.netvm = self.app.domains["test-netvm"]
+
+    def netvm_qdb_firewall(self, vm):
+        qdb = {}
+        spy = mock.Mock()
+        spy.write.side_effect = qdb.__setitem__
+        base_dir = f"/qubes-firewall/{vm.ip}/"
+        with (
+            mock.patch.object(self.netvm, "is_running", return_value=True),
+            mock.patch.object(self.netvm, "_qdb_connection", spy),
+        ):
+            self.netvm.reload_firewall_for_vm(vm)
+        spy.rm.assert_any_call(base_dir)
+        return {
+            key[len(base_dir) :]: value
+            for key, value in qdb.items()
+            if key.startswith(base_dir)
+        }
+
+    def files_to_backup(self, vm):
+        backup = qubes.backup.Backup(self.app, vms_list=[vm])
+        return [
+            os.path.basename(f.path)
+            for f in backup._files_to_backup[vm.qid].files
+            if isinstance(f.path, str)
+        ]
+
+    def assert_firewall_after_reload(self, create, rules, qdb_entries):
+        self.set_template_firewall(rules)
+        name = create()
+        self.reload()
+        dispvm = self.app.domains[name]
+        self.assertEqual(dispvm.netvm, self.netvm)
+        self.assertEqual(dispvm.firewall.rules, rules)
+        self.assertEqual(self.netvm_qdb_firewall(dispvm), qdb_entries)
+
+    rules_limited = [
+        qubes.firewall.Rule(None, action="accept", dsthost="192.168.0.0/24"),
+        qubes.firewall.Rule(None, action="drop"),
+    ]
+    qdb_limited = {
+        "policy": "drop",
+        "0000": "action=accept dst4=192.168.0.0/24",
+        "0001": "action=drop",
+    }
+
+    def test_000_named_limited(self):
+        self.assert_firewall_after_reload(
+            self.create_named, self.rules_limited, self.qdb_limited
+        )
+
+    def test_001_named_empty(self):
+        self.assert_firewall_after_reload(
+            self.create_named, [], {"policy": "drop"}
+        )
+
+    def test_002_unnamed_limited(self):
+        self.assert_firewall_after_reload(
+            self.create_unnamed, self.rules_limited, self.qdb_limited
+        )
+
+    def test_003_unnamed_empty(self):
+        self.assert_firewall_after_reload(
+            self.create_unnamed, [], {"policy": "drop"}
+        )
+
+    def test_004_unnamed_default_no_unnecessary_xml(self):
+        self.assertFalse(self.appvm.has_firewall())
+        name = self.create_unnamed()
+        dispvm = self.app.domains[name]
+        self.assertFalse(dispvm.has_firewall())
+        self.reload()
+        self.assertEqual(
+            self.app.domains[name].firewall.rules,
+            [qubes.firewall.Rule(None, action="accept")],
+        )
+
+    def test_005_named_default_no_unnecessary_xml(self):
+        self.assertFalse(self.appvm.has_firewall())
+        name = self.create_named()
+        dispvm = self.app.domains[name]
+        self.assertFalse(dispvm.has_firewall())
+        self.reload()
+        self.assertEqual(
+            self.app.domains[name].firewall.rules,
+            [qubes.firewall.Rule(None, action="accept")],
+        )
+
+    def test_010_own_firewall_kept(self):
+        self.set_template_firewall(self.rules_limited)
+        name = self.create_named()
+        own_rules = [
+            qubes.firewall.Rule(None, action="accept", dsthost="10.0.0.1"),
+            qubes.firewall.Rule(None, action="drop"),
+        ]
+        self.app.domains[name].firewall.rules = own_rules
+        self.app.domains[name].firewall.save()
+        self.set_template_firewall([])
+        self.reload()
+        self.assertEqual(self.app.domains[name].firewall.rules, own_rules)
+
+    def test_020_backup_includes_firewall(self):
+        self.set_template_firewall(self.rules_limited)
+        name = self.create_named()
+        self.reload()
+        self.assertIn(
+            "firewall.xml", self.files_to_backup(self.app.domains[name])
+        )
