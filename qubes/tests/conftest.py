@@ -102,11 +102,13 @@ class _ExtraModule(pytest.Module):
 
 
 def pytest_ignore_collect(collection_path, config):
-    """Outside dom0, do not import the integration tests: they need dom0 and
-    its packages."""
+    """Outside dom0, do not import the integration tests and the extra tests:
+    they need dom0 and its packages."""
     # pylint: disable=unused-argument
-    if not qubes.tests.in_dom0 and collection_path == (
-        pathlib.Path(__file__).parent / "integ"
+    tests_dir = pathlib.Path(__file__).parent
+    if not qubes.tests.in_dom0 and collection_path in (
+        tests_dir / "integ",
+        tests_dir / "extra.py",
     ):
         return True
     return None
