@@ -160,7 +160,9 @@ class TC_20_BackupSummary(qubes.tests.QubesTestCase):
         self.tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmpdir)
 
-    def _make_vm(self, qid, name, *, spec=qubes.vm.appvm.AppVM, updateable=False):
+    def _make_vm(
+        self, qid, name, *, spec=qubes.vm.appvm.AppVM, updateable=False
+    ):
         vm = unittest.mock.Mock(spec=spec)
         vm.qid = qid
         vm.name = name
