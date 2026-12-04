@@ -4039,9 +4039,9 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         )
         expected_info = (
             "------------------+--------------+--------------+\n"
-            "               VM |         type |         size |\n"
+            " VM               |         type |         size |\n"
             "------------------+--------------+--------------+\n"
-            "         test-vm1 |           VM |            0 |\n"
+            " test-vm1         |           VM |            0 |\n"
             "------------------+--------------+--------------+\n"
             "      Total size: |                           0 |\n"
             "------------------+--------------+--------------+\n"
@@ -4127,9 +4127,9 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         )
         expected_info = (
             "------------------+--------------+--------------+\n"
-            "               VM |         type |         size |\n"
+            " VM               |         type |         size |\n"
             "------------------+--------------+--------------+\n"
-            "         test-vm1 |           VM |            0 |\n"
+            " test-vm1         |           VM |            0 |\n"
             "------------------+--------------+--------------+\n"
             "      Total size: |                           0 |\n"
             "------------------+--------------+--------------+\n"
@@ -4204,9 +4204,9 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         )
         expected_info = (
             "------------------+--------------+--------------+\n"
-            "               VM |         type |         size |\n"
+            " VM               |         type |         size |\n"
             "------------------+--------------+--------------+\n"
-            "         test-vm1 |           VM |            0 | <-- The VM is \
+            " test-vm1         |           VM |            0 | <-- The VM is \
 running and private volume snapshots are disabled. Backup will fail!\n"
             "------------------+--------------+--------------+\n"
             "      Total size: |                           0 |\n"

@@ -26,6 +26,8 @@ import unittest.mock
 import qubes.backup
 import qubes.exc
 import qubes.tests
+import qubes.vm.appvm
+import qubes.vm.templatevm
 
 
 class TC_00_BackupHeader(qubes.tests.QubesTestCase):
@@ -148,3 +150,78 @@ class TC_10_BackupSplitAndSend(qubes.tests.QubesTestCase):
                     )
                 )
         self.assertTrue(output_queue.empty())
+
+
+class TC_20_BackupSummary(qubes.tests.QubesTestCase):
+    """Tests for qubes.backup.Backup.get_backup_summary."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir)
+
+    def _make_vm(self, qid, name, *, spec=qubes.vm.appvm.AppVM, updateable=False):
+        vm = unittest.mock.Mock(spec=spec)
+        vm.qid = qid
+        vm.name = name
+        vm.updateable = updateable
+        vm.dir_path = self.tmpdir
+        vm.firewall_conf = "firewall.xml"
+        vm.notes_file = "notes.txt"
+        vm.fire_event.return_value = []
+        vm.is_running.return_value = False
+        volume = unittest.mock.Mock()
+        volume.save_on_stop = True
+        volume.usage = 0
+        vm.volumes = {"private": volume}
+        return vm
+
+    def test_000_long_vm_name_sorted_and_left_aligned(self):
+        """Long VM names widen the table, rows are sorted and left-aligned."""
+        vm_z = self._make_vm(2, "z-vm")
+        vm_long = self._make_vm(3, "a-vm-with-a-very-long-name")
+        vm_tpl = self._make_vm(
+            4,
+            "m-template",
+            spec=qubes.vm.templatevm.TemplateVM,
+            updateable=True,
+        )
+        vm_excluded = self._make_vm(5, "excluded-vm")
+
+        backup = qubes.backup.Backup(
+            unittest.mock.Mock(), [vm_z, vm_long, vm_tpl]
+        )
+        summary = backup.get_backup_summary(
+            [vm_z, vm_long, vm_tpl, vm_excluded]
+        )
+        expected = (
+            "----------------------------+--------------+--------------+\n"
+            " VM                         |         type |         size |\n"
+            "----------------------------+--------------+--------------+\n"
+            " a-vm-with-a-very-long-name |           VM |            0 |\n"
+            " m-template                 |  Template VM |            0 |\n"
+            " z-vm                       |           VM |            0 |\n"
+            "----------------------------+--------------+--------------+\n"
+            "                Total size: |                           0 |\n"
+            "----------------------------+--------------+--------------+\n"
+            "VMs not selected for backup:\n"
+            " - excluded-vm\n"
+        )
+        self.assertEqual(summary, expected)
+
+    def test_010_empty_selection(self):
+        """Empty backup selection uses the default minimum VM column width."""
+        vm_excluded = self._make_vm(2, "excluded-vm")
+        backup = qubes.backup.Backup(unittest.mock.Mock(), [])
+        summary = backup.get_backup_summary([vm_excluded])
+        expected = (
+            "------------------+--------------+--------------+\n"
+            " VM               |         type |         size |\n"
+            "------------------+--------------+--------------+\n"
+            "------------------+--------------+--------------+\n"
+            "      Total size: |                           0 |\n"
+            "------------------+--------------+--------------+\n"
+            "VMs not selected for backup:\n"
+            " - excluded-vm\n"
+        )
+        self.assertEqual(summary, expected)

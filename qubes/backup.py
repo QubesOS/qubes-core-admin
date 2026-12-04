@@ -486,48 +486,65 @@ class Backup:
 
     def get_backup_summary(self, filtered_domains):
         summary = ""
-
-        fields_to_display = [
-            {"name": "VM", "width": 16},
-            {"name": "type", "width": 12},
-            {"name": "size", "width": 12},
-        ]
-
-        # Display the header
-        for field in fields_to_display:
-            fmt = "{{0:-^{0}}}-+".format(field["width"] + 1)
-            summary += fmt.format("-")
-        summary += "\n"
-        for field in fields_to_display:
-            fmt = "{{0:>{0}}} |".format(field["width"] + 1)
-            summary += fmt.format(field["name"])
-        summary += "\n"
-        for field in fields_to_display:
-            fmt = "{{0:-^{0}}}-+".format(field["width"] + 1)
-            summary += fmt.format("-")
-        summary += "\n"
-
         files_to_backup = self._files_to_backup
 
-        for qid, vm_info in files_to_backup.items():
-            summary_line = ""
-            fmt = "{{0:>{0}}} |".format(fields_to_display[0]["width"] + 1)
-            summary_line += fmt.format(vm_info.vm.name)
+        vm_width = max(
+            [16]
+            + [len(vm_info.vm.name) for vm_info in files_to_backup.values()]
+        )
+        fields_to_display = [
+            {"name": "VM", "width": vm_width, "align": "<"},
+            {"name": "type", "width": 12, "align": ">"},
+            {"name": "size", "width": 12, "align": ">"},
+        ]
 
-            fmt = "{{0:>{0}}} |".format(fields_to_display[1]["width"] + 1)
+        def format_cell(value, width, align=">"):
+            return " {{0:{0}{1}}} |".format(align, width).format(value)
+
+        border_line = (
+            "".join(
+                "{{0:-^{0}}}-+".format(field["width"] + 1).format("-")
+                for field in fields_to_display
+            )
+            + "\n"
+        )
+
+        # Display the header
+        summary += border_line
+        for field in fields_to_display:
+            summary += format_cell(
+                field["name"], field["width"], field["align"]
+            )
+        summary += "\n"
+        summary += border_line
+
+        for qid, vm_info in sorted(
+            files_to_backup.items(), key=lambda item: item[1].vm.name
+        ):
+            summary_line = format_cell(
+                vm_info.vm.name,
+                fields_to_display[0]["width"],
+                fields_to_display[0]["align"],
+            )
+
             if qid == 0:
-                summary_line += fmt.format("User home")
+                vm_type = "User home"
             elif isinstance(vm_info.vm, qubes.vm.templatevm.TemplateVM):
-                summary_line += fmt.format("Template VM")
+                vm_type = "Template VM"
             else:
-                summary_line += fmt.format(
-                    "VM" + (" + Sys" if vm_info.vm.updateable else "")
-                )
+                vm_type = "VM" + (" + Sys" if vm_info.vm.updateable else "")
+            summary_line += format_cell(
+                vm_type,
+                fields_to_display[1]["width"],
+                fields_to_display[1]["align"],
+            )
 
             vm_size = vm_info.size
-
-            fmt = "{{0:>{0}}} |".format(fields_to_display[2]["width"] + 1)
-            summary_line += fmt.format(size_to_human(vm_size))
+            summary_line += format_cell(
+                size_to_human(vm_size),
+                fields_to_display[2]["width"],
+                fields_to_display[2]["align"],
+            )
 
             if qid != 0 and vm_info.vm.is_running():
                 if [
@@ -547,27 +564,19 @@ class Backup:
 
             summary += summary_line + "\n"
 
-        for field in fields_to_display:
-            fmt = "{{0:-^{0}}}-+".format(field["width"] + 1)
-            summary += fmt.format("-")
-        summary += "\n"
+        summary += border_line
 
-        fmt = "{{0:>{0}}} |".format(fields_to_display[0]["width"] + 1)
-        summary += fmt.format("Total size:")
-        fmt = "{{0:>{0}}} |".format(
+        summary += format_cell("Total size:", fields_to_display[0]["width"])
+        summary += format_cell(
+            size_to_human(self.total_backup_bytes),
             fields_to_display[1]["width"]
-            + 1
             + 2
             + fields_to_display[2]["width"]
-            + 1
+            + 1,
         )
-        summary += fmt.format(size_to_human(self.total_backup_bytes))
         summary += "\n"
 
-        for field in fields_to_display:
-            fmt = "{{0:-^{0}}}-+".format(field["width"] + 1)
-            summary += fmt.format("-")
-        summary += "\n"
+        summary += border_line
 
         vms_not_for_backup = [
             vm.name for vm in filtered_domains if vm not in self.vms_for_backup
