@@ -5,6 +5,7 @@ docutils
 jinja2
 lxml
 pylint
+pytest
 sphinx
 PyYAML
 pyinotify

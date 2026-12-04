@@ -83,7 +83,27 @@ running VMs manually. To do that, set ``QUBES_TEST_WAIT_ON_FAIL=1`` environment
 variable. This will wait on keypress before cleaning up after a failed tests.
 It's recommended to use this feature together with
 :py:attr:`unittest.TestResult.failfast` feature (``-f`` option to unittest
-runner).
+runner). With pytest, use ``-x -s`` (``-s`` is needed for the keypress).
+
+Running tests
+^^^^^^^^^^^^^
+
+Tests are run with pytest. In the source tree, ``./run-tests`` runs the unit
+tests with coverage. It takes pytest options, for example
+``./run-tests -x -k storage``.
+
+In dom0, the tests are installed with the package. Give pytest the names of
+the test modules to run, with ``--pyargs`` so that it takes module names
+instead of file paths. Stop qubesd first: system tests refuse to run while it
+runs, unless ``QUBES_TEST_ALLOW_RUNNING_ALONG_QUBESD=1`` is set::
+
+   sudo systemctl stop qubesd
+   sudo -E python3 -m pytest -v --pyargs qubes.tests.integ.basic
+   sudo systemctl start qubesd
+
+To stop a run, press Ctrl-C. pytest finishes the current test and its
+cleanup, then stops. Press Ctrl-C again to interrupt the current test at
+once.
 
 Special Qubes-specific considerations
 -------------------------------------

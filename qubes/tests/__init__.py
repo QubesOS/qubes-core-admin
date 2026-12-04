@@ -1737,10 +1737,10 @@ class SystemTestCase(QubesTestCase):
             raise
 
     async def wait_for_whonix_time_sync(self, vm, timeout=60):
-        """On Whonix, wait for sdwdate's first sync in a running VM, plus 5s.
+        """On Whonix, wait for the first sdwdate sync in a running VM, plus 5s.
 
-        When that sync ends, qmemman takes memory back from the VM, which
-        can stall it for a moment. Only logs a warning on timeout.
+        When that sync ends, qmemman takes memory back from the VM, which can
+        stall it for a moment. On a timeout, only log a warning.
         """
         template = getattr(vm, "template", None)
         while getattr(template, "template", None) is not None:
