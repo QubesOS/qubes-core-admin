@@ -212,7 +212,8 @@ class BlockDevice(qubes.device_protocol.DeviceInfo):
             # '4-4.1:1.0' -> parent_ident='4-4.1', interface_num='1.0'
             # 'sda' -> parent_ident='sda', interface_num=''
             parent_ident, sep, interface_num = self._sanitize(
-                untrusted_parent_info
+                untrusted_parent_info,
+                safe_chars=self.DEVICE_ID_SAFE_CHARS,
             ).partition(":")
             devclass = "usb" if sep == ":" else "block"
             if not parent_ident:
