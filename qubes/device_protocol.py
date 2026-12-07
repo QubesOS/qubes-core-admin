@@ -406,6 +406,8 @@ class VirtualDevice:
         device_id (str): An identifier for the device.
     """
 
+    DEVICE_ID_SAFE_CHARS = string.ascii_letters + string.digits + "-_.:"
+
     def __init__(
         self,
         port: Optional[Port] = None,
@@ -535,14 +537,50 @@ class VirtualDevice:
     def __repr__(self):
         return f"{self.port!r}:{self.device_id}"
 
+    @staticmethod
+    def encode_device_id_for_qarg(device_id: str) -> str:
+        """Encode `device_id` for a qrexec argument"""
+        unknown_dev = repr(DeviceInterface.unknown())
+        # replace '?' in category
+        encoded = device_id.replace(":", "+")
+        encoded = encoded.replace(unknown_dev, "_" * len(unknown_dev))
+        return encoded.replace("*", "_")
+
+    @staticmethod
+    def _decode_device_id(devid: str) -> str:
+        """
+        Decode `device_id` from a qrexec argument, after separators were
+        turned back into ':'.
+        """
+        if devid == "_":
+            return "*"
+        unknown_dev = repr(DeviceInterface.unknown())
+        return devid.replace("_" * len(unknown_dev), unknown_dev)
+
+    def check_device_id_for_qarg(self):
+        """
+        Raise an error if `device_id` cannot be passed as a qrexec argument.
+        """
+        encoded = self.encode_device_id_for_qarg(self.device_id)
+        qarg_chars = set(self.DEVICE_ID_SAFE_CHARS.replace(":", "+"))
+        if (
+            set(encoded) <= qarg_chars
+            and self._decode_device_id(encoded.replace("+", ":"))
+            == self.device_id
+        ):
+            return
+        raise UnexpectedDeviceProperty(
+            f"Device identity '{self.device_id}' of {self.devclass} "
+            f"device '{self.port_id}' exposed by '{self.backend_name}' "
+            "cannot be passed as a qrexec argument."
+        )
+
     @property
     def repr_for_qarg(self):
         """Object representation for qrexec argument"""
-        res = repr(self).replace(":", "+")
-        # replace '?' in category
-        unknown_dev = repr(DeviceInterface.unknown())
-        res = res.replace(unknown_dev, "_" * len(unknown_dev))
-        return res.replace("*", "_")
+        self.check_device_id_for_qarg()
+        port = repr(self.port).replace("*", "_")
+        return f"{port}+{self.encode_device_id_for_qarg(self.device_id)}"
 
     def __str__(self):
         return f"{self.port}:{self.device_id}"
@@ -613,10 +651,7 @@ class VirtualDevice:
         port_id, _, devid = identity.replace(sep, ":").partition(":")
         if port_id == "_":
             port_id = "*"
-        if devid == "_":
-            devid = "*"
-        unknown_dev = repr(DeviceInterface.unknown())
-        devid = devid.replace("_" * len(unknown_dev), unknown_dev)
+        devid = cls._decode_device_id(devid)
         return cls(
             Port(backend_domain=backend, port_id=port_id, devclass=devclass),
             device_id=devid or None,
