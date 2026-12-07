@@ -587,7 +587,7 @@ class TC_02_DeviceInfo(qubes.tests.QubesTestCase):
             name=r"""Some='untrusted' garbage="5%\n" ?""",
             serial=None,
             interfaces=[DeviceInterface(" 112233"), DeviceInterface("&012345")],
-            **{"additional_info": "and='more'", "date": "06.12.23"}
+            **{"additional_info": "and='more'", "date": "06.12.23"},
         )
         serialized = device.serialize()
         deserialized = DeviceInfo.deserialize(b"1-1.1.1 " + serialized, self.vm)
@@ -773,3 +773,46 @@ class TC_03_DeviceAssignment(qubes.tests.QubesTestCase):
         )
         self.assertEqual(actual.required, expected.required)
         self.assertEqual(actual.options, expected.options)
+
+    def test_040_qarg_roundtrip(self):
+        for device_id in (
+            "03eb:2403:v1.2.2_dev:u030000",
+            "03eb:2403::u030000",
+            "0000:0000::?******",
+            "*",
+        ):
+            with self.subTest(device_id=device_id):
+                device = VirtualDevice(Port(self.vm, "4-1", "usb"), device_id)
+                parsed = VirtualDevice.from_qarg(
+                    device.repr_for_qarg, "usb", self.app.domains
+                )
+                self.assertEqual(parsed.port, device.port)
+                self.assertEqual(parsed.device_id, device.device_id)
+                actual = DeviceAssignment.deserialize(
+                    DeviceAssignment(device).serialize(), parsed
+                )
+                self.assertEqual(actual.device_id, device.device_id)
+
+    def test_041_qarg_plus_in_device_id(self):
+        device = VirtualDevice(
+            Port(self.vm, "4-1", "usb"), "03eb:2403:v1.2.2+dev:u030000"
+        )
+        with self.assertRaisesRegex(
+            qubes.exc.UnexpectedDeviceProperty,
+            "of usb device '4-1' exposed by 'vm' cannot be passed",
+        ):
+            _ = device.repr_for_qarg
+        with self.assertRaises(qubes.exc.UnexpectedDeviceProperty):
+            _ = DeviceAssignment(device).repr_for_qarg
+
+    def test_042_qarg_unsafe_device_id(self):
+        for device_id in (
+            "03eb:2403:a*b:u030000",
+            "03eb:2403:a b:u030000",
+            "03eb:2403:a_______b:u030000",
+            "03eb:2403::u0301**",
+        ):
+            with self.subTest(device_id=device_id):
+                device = VirtualDevice(Port(self.vm, "4-1", "usb"), device_id)
+                with self.assertRaises(qubes.exc.UnexpectedDeviceProperty):
+                    _ = device.repr_for_qarg
