@@ -21,6 +21,8 @@ import sys
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 
+import unittest.mock
+
 import qubes.devices
 import qubes.exc
 from qubes.device_protocol import (
@@ -343,6 +345,50 @@ class TC_00_DeviceCollection(qubes.tests.QubesTestCase):
                 self.collection.attach(self.assignment)
             )
 
+    def _record_attach_options(self):
+        options_seen = []
+        self.emitter.add_handler(
+            "device-pre-attach:testclass",
+            lambda _vm, _event, device, options: options_seen.append(
+                dict(options)
+            ),
+        )
+        return options_seen
+
+    def test_027_attach_force_dropped_if_not_supported(self):
+        self.emitter.running = True
+        options_seen = self._record_attach_options()
+        assignment = self.assignment.clone(options={"force": "yes"})
+        self.loop.run_until_complete(self.collection.attach(assignment))
+        self.assertEqual(options_seen, [{}])
+        self.assertEventFired(self.emitter, "device-attach:testclass")
+
+    def test_028_attach_force_passed_if_supported(self):
+        self.emitter.running = True
+        options_seen = self._record_attach_options()
+        assignment = self.assignment.clone(options={"force": "yes"})
+        with unittest.mock.patch.object(TestDevice, "FORCE_SUPPORTED", True):
+            self.loop.run_until_complete(self.collection.attach(assignment))
+        self.assertEqual(options_seen, [{"force": "yes"}])
+
+    def test_029_attach_force_not_supported_fails(self):
+        self.emitter.running = True
+
+        def refuse(_vm, _event, device, options):
+            raise qubes.exc.DeviceUsed("it is in use")
+
+        self.emitter.add_handler("device-pre-attach:testclass", refuse)
+        assignment = self.assignment.clone(options={"force": "yes"})
+        with self.assertRaisesRegex(
+            qubes.exc.QubesException, "do not support force.*it is in use"
+        ):
+            self.loop.run_until_complete(self.collection.attach(assignment))
+        # without force the error is passed as is
+        with self.assertRaisesRegex(qubes.exc.DeviceUsed, "^it is in use$"):
+            self.loop.run_until_complete(
+                self.collection.attach(self.assignment)
+            )
+
     def test_030_assign(self):
         self.emitter.running = True
         self.assignment = self.assignment.clone(mode="auto-attach")
@@ -487,6 +533,53 @@ class TC_01_DeviceManager(qubes.tests.QubesTestCase):
         self.assertEqual(
             len(list(self.manager["testclass"].get_assigned_devices())), 1
         )
+
+    def test_002_subdevices_of_class_not_created_yet(self):
+        child = TestDevice(
+            Port(self.emitter, "testport-child", devclass="childclass"),
+            device_id="childdev",
+            parent=self.emitter.device,
+        )
+        self.emitter.add_handler(
+            "device-list:childclass", lambda _vm, _event: [child]
+        )
+        self.emitter.devices = self.manager
+        self.manager["testclass"]  # pylint: disable=pointless-statement
+        with unittest.mock.patch(
+            "qubes.devices._device_classes",
+            return_value={"childclass": None, "testclass": TestDevice},
+        ):
+            self.assertEqual(self.emitter.device.subdevices, [child])
+            self.assertEqual(
+                list(qubes.devices.all_subdevices(self.emitter.device)),
+                [child],
+            )
+        # listing must not create it
+        self.assertNotIn("childclass", self.manager)
+
+    def test_003_classes_that_cannot_be_children_are_not_listed(self):
+        listed = []
+        for devclass in ("leafclass", "otherchildclass"):
+            self.emitter.add_handler(
+                "device-list:" + devclass,
+                lambda _vm, event: listed.append(event) or [],
+            )
+        leaf = type("Leaf", (TestDevice,), {"PARENT_CLASSES": ()})
+        other_child = type(
+            "OtherChild", (TestDevice,), {"PARENT_CLASSES": ("otherclass",)}
+        )
+        self.emitter.devices = self.manager
+        with unittest.mock.patch(
+            "qubes.devices._device_classes",
+            return_value={
+                "leafclass": leaf,
+                "otherchildclass": other_child,
+            },
+        ):
+            self.assertEqual(self.emitter.device.subdevices, [])
+            self.assertEqual(listed, [])
+            list(self.manager.possible_children())
+            self.assertEqual(listed, ["device-list:otherchildclass"])
 
 
 class TC_02_DeviceInfo(qubes.tests.QubesTestCase):
@@ -654,6 +747,52 @@ class TC_02_DeviceInfo(qubes.tests.QubesTestCase):
         self.assertEqual(deserialized.data, device.data)
         self.assertEqual(deserialized.interfaces[0], device.interfaces[0])
         self.assertEqual(deserialized.interfaces[1], device.interfaces[1])
+
+    def test_040_serialize_busy(self):
+        device = DeviceInfo(
+            Port(backend_domain=self.vm, port_id="1-1.1.1", devclass="bus"),
+            device_id="0000:0000::?******",
+            busy=True,
+        )
+        self.assertIn(b"busy='True'", device.serialize())
+
+    def test_041_serialize_not_busy(self):
+        device = DeviceInfo(
+            Port(backend_domain=self.vm, port_id="1-1.1.1", devclass="bus"),
+            device_id="0000:0000::?******",
+            busy=False,
+        )
+        self.assertNotIn(b"busy=", device.serialize())
+
+    def test_042_deserialize_busy(self):
+        serialized = (
+            b"1-1.1.1 device_id='0000:0000::?******' port_id='1-1.1.1' "
+            b"devclass='bus' backend_domain='vm' interfaces='?******' "
+            b"busy='True'"
+        )
+        actual = DeviceInfo.deserialize(serialized, self.vm)
+        self.assertNotIsInstance(actual, UnknownDevice)
+        self.assertTrue(actual.busy)
+
+    def test_043_deserialize_not_busy(self):
+        serialized = (
+            b"1-1.1.1 device_id='0000:0000::?******' port_id='1-1.1.1' "
+            b"devclass='bus' backend_domain='vm' interfaces='?******'"
+        )
+        actual = DeviceInfo.deserialize(serialized, self.vm)
+        self.assertNotIsInstance(actual, UnknownDevice)
+        self.assertFalse(actual.busy)
+
+    def test_044_deserialize_invalid_busy(self):
+        # strict on the protocol layer: an invalid value makes the whole
+        # device unrecognized rather than silently guessing
+        serialized = (
+            b"1-1.1.1 device_id='0000:0000::?******' port_id='1-1.1.1' "
+            b"devclass='bus' backend_domain='vm' interfaces='?******' "
+            b"busy='garbage'"
+        )
+        actual = DeviceInfo.deserialize(serialized, self.vm)
+        self.assertIsInstance(actual, UnknownDevice)
 
 
 class TC_03_DeviceAssignment(qubes.tests.QubesTestCase):
