@@ -23,6 +23,7 @@ A disposable qube implementation
 """
 
 import asyncio
+import os
 import copy
 import subprocess
 from typing import Optional
@@ -614,6 +615,14 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         """
         # pylint: disable=unused-argument
         qubes.vm.appvm.domain_loaded(self)
+
+    @qubes.events.handler("domain-create-on-disk")
+    def on_domain_create_on_disk(self, _event, **_kwargs) -> None:
+        """Save custom firewall rules inherited from the disposable template."""
+        if os.path.exists(
+            os.path.join(self.template.dir_path, self.template.firewall_conf)
+        ):
+            self.firewall.save()
 
     async def wait_operational_preload(
         self, service: str, timeout: int | float
