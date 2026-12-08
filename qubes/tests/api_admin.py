@@ -5376,39 +5376,41 @@ running and private volume snapshots are disabled. Backup will fail!\n"
 
         fake_running_dispvm = unittest.mock.MagicMock()
         fake_running_dispvm.is_running.return_value = True
-        type(self.vm).dispvms = unittest.mock.PropertyMock(
-            return_value=[fake_running_dispvm]
-        )
+        with unittest.mock.patch.object(
+            type(self.vm),
+            "dispvms",
+            new_callable=unittest.mock.PropertyMock,
+            return_value=[fake_running_dispvm],
+        ):
+            # Trying to disable snapshot on a VM having a running DispVM
+            # based on it and currently running
+            with self.assertRaises(qubes.exc.QubesVMNotHaltedError):
+                self.call_mgmt_func(
+                    b"admin.vm.volume.Set.revisions_to_keep",
+                    b"test-vm1",
+                    b"private",
+                    b"-1",
+                )
 
-        # Trying to disable snapshot on a VM having a running DispVM based on
-        # it and currently running
-        with self.assertRaises(qubes.exc.QubesVMNotHaltedError):
+            # Trying to renable snapshot on a VM having a running DispVM
+            # based on it and currently running
+            self.vm.volumes["private"].revisions_to_keep = -1
+            with self.assertRaises(qubes.exc.QubesVMNotHaltedError):
+                self.call_mgmt_func(
+                    b"admin.vm.volume.Set.revisions_to_keep",
+                    b"test-vm1",
+                    b"private",
+                    b"1",
+                )
+
+            # Changing the number of revisions should work
+            self.vm.volumes["private"].revisions_to_keep = 1
             self.call_mgmt_func(
                 b"admin.vm.volume.Set.revisions_to_keep",
                 b"test-vm1",
                 b"private",
-                b"-1",
+                b"2",
             )
-
-        # Trying to renable snapshot on a VM having a running DispVM based on
-        # it and currently running
-        self.vm.volumes["private"].revisions_to_keep = -1
-        with self.assertRaises(qubes.exc.QubesVMNotHaltedError):
-            self.call_mgmt_func(
-                b"admin.vm.volume.Set.revisions_to_keep",
-                b"test-vm1",
-                b"private",
-                b"1",
-            )
-
-        # Changing the number of revisions should work
-        self.vm.volumes["private"].revisions_to_keep = 1
-        self.call_mgmt_func(
-            b"admin.vm.volume.Set.revisions_to_keep",
-            b"test-vm1",
-            b"private",
-            b"2",
-        )
 
     def test_720_vm_volume_set_rw(self):
         self.vm.volumes = unittest.mock.MagicMock()
