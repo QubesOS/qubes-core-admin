@@ -1,10 +1,10 @@
 <hostdev type="pci" managed="yes"
-{% if options.get('no-strict-reset', False) %}
+{% if options.get('no-strict-reset', False)|string|lower in ('1', 'yes', 'true', 'on') %}
  nostrictreset="yes"
 {% endif %}
 >
     <source
-{% if options.get('permissive', False) %}
+{% if options.get('permissive', False)|string|lower in ('1', 'yes', 'true', 'on') %}
      writeFiltering="no"
 {% endif %}
 {% if power_mgmt %}

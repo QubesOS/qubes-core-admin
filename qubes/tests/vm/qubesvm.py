@@ -1900,6 +1900,67 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
             lxml.etree.XML(libvirt_xml), lxml.etree.XML(expected)
         )
 
+    def test_600_libvirt_xml_hvm_pcidev_options(self):
+        self.app.vmm.offline_mode = False
+        hostdev_details = unittest.mock.Mock(
+            **{
+                "XMLDesc.return_value": """
+<device>
+  <name>pci_0000_00_00_0</name>
+  <path>/sys/devices/pci0000:00/0000:00:00.0</path>
+  <parent>computer</parent>
+  <capability type='pci'>
+    <class>0x060000</class>
+    <domain>0</domain>
+    <bus>0</bus>
+    <slot>0</slot>
+    <function>0</function>
+    <product id='0x0000'>Unknown</product>
+    <vendor id='0x8086'>Intel Corporation</vendor>
+  </capability>
+</device>""",
+            }
+        )
+        self.app.vmm.libvirt_mock = unittest.mock.Mock(
+            **{"nodeDeviceLookupByName.return_value": hostdev_details}
+        )
+        self.get_vm(name="dom0", qid=0)
+        vm = self.get_vm(uuid="7db78950-c467-4863-94d1-af59806384ea")
+        vm.virt_mode = "hvm"
+        vm.kernel = None
+        port = qubes.device_protocol.Port(
+            backend_domain=vm, port_id="00_00.0", devclass="pci"
+        )
+        for value, expected in (
+            ("True", True),
+            ("true", True),
+            ("1", True),
+            ("yes", True),
+            ("On", True),
+            ("False", False),
+            ("false", False),
+            ("0", False),
+            ("no", False),
+            ("", False),
+        ):
+            with self.subTest(value=value):
+                assignment = qubes.device_protocol.DeviceAssignment(
+                    qubes.device_protocol.VirtualDevice(port),
+                    mode="required",
+                    options={"no-strict-reset": value, "permissive": value},
+                )
+                vm.devices["pci"]._set.add(assignment)
+                xml = lxml.etree.XML(vm.create_config_file())
+                vm.devices["pci"]._set.discard(assignment)
+                hostdev = xml.find("devices/hostdev")
+                self.assertEqual(
+                    hostdev.get("nostrictreset") == "yes", expected
+                )
+                self.assertEqual(
+                    hostdev.find("source").get("writeFiltering") == "no",
+                    expected,
+                )
+
     def test_600_libvirt_xml_hvm_cdrom_boot(self):
         my_uuid = "7db78950-c467-4863-94d1-af59806384ea"
         expected = """<domain type="xen">
