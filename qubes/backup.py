@@ -865,7 +865,10 @@ class Backup:
         backup_app.save()
         del backup_app
 
+        header_files = await self._prepare_backup_header()
+
         vmproc = None
+        in_progress = None
         if self.target_vm is not None:
             # Prepare the backup target (Qubes service call)
             # If APPVM, STDOUT is a PIPE
@@ -901,7 +904,12 @@ class Backup:
                     )
 
             # If not APPVM, STDOUT is a local file
-            backup_stdout = open(backup_target, "wb")
+            if os.path.exists(backup_target):
+                # an existing file or a device: write to it directly
+                backup_stdout = open(backup_target, "wb")
+            else:
+                in_progress = backup_target + ".in-progress"
+                backup_stdout = open(in_progress, "wb")
 
         # Tar with tape length does not deals well with stdout
         # (close stdout between two tapes)
@@ -909,8 +917,6 @@ class Backup:
         self.log.debug("Working in {}".format(self.tmpdir))
 
         self.log.debug("Will backup: {}".format(files_to_backup))
-
-        header_files = await self._prepare_backup_header()
 
         # Setup worker to send encrypted data chunks to the backup_target
         to_send = asyncio.Queue(10)
@@ -972,6 +978,9 @@ class Backup:
                     await vmproc_task
             finally:
                 shutil.rmtree(self.tmpdir)
+
+        if in_progress:
+            os.rename(in_progress, backup_target)
 
         # Save date of last backup, only when backup succeeded
         for qid, vm_info in files_to_backup.items():
