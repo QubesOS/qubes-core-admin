@@ -820,7 +820,7 @@ class Backup:
             previous_task.cancel()
 
     async def backup_do(self):
-        # pylint: disable=too-many-statements
+        # pylint: disable=too-many-statements,consider-using-with
         if self.passphrase is None:
             raise qubes.exc.QubesException("No passphrase set")
         if not isinstance(self.passphrase, bytes):

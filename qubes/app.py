@@ -1506,7 +1506,7 @@ class Qubes(qubes.PropertyHolder):
             del self.pools[name]
             await self.fire_event_async("pool-delete", pool=pool)
         except KeyError:
-            return
+            pass
 
     def get_pool(self, pool):
         """Returns a :py:class:`qubes.storage.Pool` instance"""

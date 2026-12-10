@@ -1340,7 +1340,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
             await appvm.fire_event_async(
                 "domain-preload-dispvm-start", reason="autostart was requested"
             )
-            return
+            return None
         dispvm = await qubes.vm.dispvm.DispVM.from_appvm(appvm)
         # TODO: move this to extension (in race-free fashion, better than here)
         dispvm.tags.add("created-by-" + str(self.src))

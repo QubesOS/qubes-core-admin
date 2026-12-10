@@ -957,7 +957,7 @@ async def qubes_lvm_coro(cmd, log=logging.getLogger("qubes.storage.lvm")):
     if cmd[0] == "remove":
         if not os.path.exists("/dev/" + cmd[1]):
             # ignore errors if the file does not exist
-            return
+            return None
         pre_cmd = ["blkdiscard", "-p", "1G", "/dev/" + cmd[1]]
         p = await asyncio.create_subprocess_exec(
             *pre_cmd,
