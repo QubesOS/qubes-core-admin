@@ -1901,7 +1901,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                     "Qube is halted and canceled startup, skipping "
                     "QubesVMNotStarted exception"
                 )
-                return
+                return None
             raise qubes.exc.QubesVMNotStartedError(self)
 
         old_power_state = self._power_state
