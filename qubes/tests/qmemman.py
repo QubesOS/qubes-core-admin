@@ -16,14 +16,53 @@
 #
 # You should have received a copy of the GNU General Public
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
+import importlib
+import os
+import sys
+import tempfile
+import types
 import unittest.mock
 
+import qubes.config
 import qubes.qmemman.domainstate
 import qubes.qmemman.algo
 
 import qubes.tests
 
 MB = 1024 * 1024
+
+
+def import_qmemman_module(name):
+    """Import a module that needs the Xen python bindings.
+
+    Outside of dom0 the bindings are usually missing; then import the module
+    with empty stub modules, which are not left in sys.modules (other tests
+    check there whether Xen is available).
+    """
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        pass
+    stubs = {
+        mod: types.ModuleType(mod)
+        for mod in ("xen", "xen.lowlevel", "xen.lowlevel.xc", "xen.lowlevel.xs")
+    }
+    stubs["xen"].lowlevel = stubs["xen.lowlevel"]
+    stubs["xen.lowlevel"].xc = stubs["xen.lowlevel.xc"]
+    stubs["xen.lowlevel"].xs = stubs["xen.lowlevel.xs"]
+    saved = {mod: sys.modules.get(mod) for mod in stubs}
+    sys.modules.update(stubs)
+    try:
+        return importlib.import_module(name)
+    finally:
+        for mod, orig in saved.items():
+            if orig is None:
+                del sys.modules[mod]
+            else:
+                sys.modules[mod] = orig
+
+
+systemstate = import_qmemman_module("qubes.qmemman.systemstate")
 
 
 def construct_dominfo(
@@ -314,4 +353,300 @@ class TC_00_Qmemman_algo(qubes.tests.QubesTestCase):
                 ("1", 1395864371),
                 ("5", 697932185),
             ],
+        )
+
+
+class FakeXen:
+    """Replacement for xen.lowlevel.xc.xc and xen.lowlevel.xs.xs.
+
+    Domains reach a new memory target immediately.
+    """
+
+    def __init__(self, total_mem):
+        self.total_mem = total_mem
+        self.mem = {}
+        self.mem_max = {}
+        # memory/hotplug-max, set for a qube with memory hotplug
+        self.hotplug_max = {}
+        self.target_writes = []
+        # domains that do not give memory back
+        self.stuck = set()
+
+    def add_domain(self, domid, mem, mem_max):
+        self.mem[domid] = mem
+        self.mem_max[domid] = mem_max
+
+    # xen.lowlevel.xc.xc
+    def physinfo(self):
+        return {
+            "total_memory": self.total_mem // 1024,
+            "free_memory": (self.total_mem - sum(self.mem.values())) // 1024,
+        }
+
+    def domain_getinfo(self):
+        return [
+            {
+                "domid": int(domid),
+                "paused": False,
+                "dying": False,
+                "mem_kb": mem // 1024,
+            }
+            for domid, mem in self.mem.items()
+        ]
+
+    def domain_setmaxmem(self, domid, maxmem_kb):
+        pass
+
+    def domain_set_target_mem(self, domid, target_kb):
+        domid = str(domid)
+        if domid not in self.stuck or target_kb * 1024 > self.mem[domid]:
+            self.mem[domid] = target_kb * 1024
+
+    # xen.lowlevel.xs.xs
+    def read(self, _transaction, path):
+        domid, key = path.split("/")[3], path.split("/")[-1]
+        if key == "hotplug-max" and domid in self.hotplug_max:
+            return str(self.hotplug_max[domid] // 1024).encode()
+        if key == "static-max" and domid in self.mem_max:
+            return str(self.mem_max[domid] // 1024).encode()
+        return None
+
+    def write(self, _transaction, path, value):
+        if path.endswith("/memory/target"):
+            self.target_writes.append((path.split("/")[3], int(value)))
+
+
+def converge(dom_dict, xen_free_mem):
+    """Apply balance() requests as if all domains reached their targets.
+
+    Return the new free memory (as passed to balance()).
+    """
+    for _ in range(10):
+        for domid, target in qubes.qmemman.algo.balance(xen_free_mem, dom_dict):
+            dom = dom_dict[domid]
+            xen_free_mem -= target - dom.mem_actual
+            dom.mem_actual = dom.mem_current = dom.last_target = target
+    return xen_free_mem
+
+
+class TC_10_Qmemman_significance(qubes.tests.QubesTestCase):
+    def setUp(self):
+        super().setUp()
+        self.system_state = systemstate.SystemState()
+
+    def is_significant(self, xen_free_mem):
+        reqs = qubes.qmemman.algo.balance(
+            xen_free_mem, self.system_state.dom_dict
+        )
+        return self.system_state.is_balance_req_significant(
+            reqs, xen_free_mem + systemstate.XEN_FREE_MEM_LEFT
+        ), sum(
+            abs(target - self.system_state.dom_dict[domid].last_target)
+            for domid, target in reqs
+        )
+
+    def add_domains(self, count, mem_used, mem_max, mem_actual):
+        for domid in range(count):
+            self.system_state.dom_dict[str(domid)] = construct_dominfo(
+                str(domid),
+                mem_used=mem_used + domid * 20 * MB,
+                mem_max=mem_max,
+                mem_actual=mem_actual,
+                mem_current=mem_actual,
+                last_target=mem_actual,
+            )
+
+    def test_002_free_memory_to_assign_is_significant(self):
+        self.add_domains(16, 5600 * MB, 64 * 1024 * MB, 1024 * MB)
+        xen_free_mem = converge(
+            self.system_state.dom_dict, 128 * 1024 * MB - 16 * 1024 * MB
+        )
+        significant, _ = self.is_significant(xen_free_mem + 120 * MB)
+        self.assertTrue(significant)
+
+    def test_003_big_transfer_is_significant(self):
+        self.add_domains(16, 5600 * MB, 64 * 1024 * MB, 1024 * MB)
+        xen_free_mem = converge(
+            self.system_state.dom_dict, 128 * 1024 * MB - 16 * 1024 * MB
+        )
+        self.system_state.dom_dict["3"].mem_used += 100 * MB
+        significant, transfer = self.is_significant(xen_free_mem)
+        self.assertGreater(transfer, systemstate.MIN_TOTAL_MEMORY_TRANSFER)
+        self.assertTrue(significant)
+
+
+class TC_20_Qmemman_do_balance(qubes.tests.QubesTestCase):
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+        fake_time = unittest.mock.Mock()
+        fake_time.monotonic.side_effect = lambda: self.now
+        fake_time.sleep.side_effect = self.sleep
+        patch = unittest.mock.patch.object(systemstate, "time", fake_time)
+        patch.start()
+        self.addCleanup(patch.stop)
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.avail_mem_file = os.path.join(tmpdir.name, "qmemman-avail-mem")
+        patch = unittest.mock.patch.object(
+            qubes.config, "qmemman_avail_mem_file", self.avail_mem_file
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        self.xen = FakeXen(8192 * MB)
+        self.system_state = systemstate.SystemState()
+        self.system_state.xc = self.system_state.xs = self.xen
+        self.system_state.all_phys_mem = 8192 * MB
+        for domid, mem_used, mem_max in (
+            ("0", 1024, 4096),
+            ("1", 400, 4000),
+            ("2", 600, 4000),
+            ("3", 800, 4000),
+        ):
+            self.xen.add_domain(domid, 1024 * MB, mem_max * MB)
+            self.system_state.add_domain(domid)
+            self.system_state.dom_dict[domid].mem_used = mem_used * MB
+        self.system_state.do_balance()
+        self.now += 60
+        self.xen.target_writes.clear()
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def request(self):
+        """Return (significant, any domain below pref) for the current state"""
+        self.system_state.refresh_mem_actual()
+        xenfree = self.system_state.get_free_xen_mem()
+        reqs = qubes.qmemman.algo.balance(
+            xenfree - systemstate.XEN_FREE_MEM_LEFT,
+            self.system_state.dom_dict,
+        )
+        below_pref = any(
+            0 < dom.last_target < qubes.qmemman.algo.pref_mem(dom)
+            for dom in self.system_state.dom_dict.values()
+        )
+        return (
+            self.system_state.is_balance_req_significant(reqs, xenfree),
+            below_pref,
+        )
+
+    def set_used(self, domid, mem_used):
+        self.system_state.dom_dict[domid].mem_used = mem_used * MB
+
+    def avail_mem(self):
+        self.system_state.refresh_mem_actual()
+        xenfree = self.system_state.get_free_xen_mem()
+        return qubes.qmemman.algo.mem_info(
+            xenfree - systemstate.XEN_FREE_MEM_LEFT, self.system_state.dom_dict
+        )["total_available_mem"]
+
+    def test_001_balance_for_domain_below_pref_not_postponed(self):
+        self.set_used("1", 200)
+        self.system_state.do_balance()
+        self.xen.target_writes.clear()
+        self.now += 1
+        # domain 1 now needs more than its current target
+        self.set_used("1", 450)
+        self.assertEqual(self.request(), (True, True))
+        self.system_state.do_balance()
+        self.assertIn("1", [domid for domid, _ in self.xen.target_writes])
+        self.assertEqual(self.request(), (False, False))
+
+    def test_002_balance_when_low_on_memory_not_postponed(self):
+        self.set_used("0", 1900)
+        self.set_used("1", 1350)
+        self.set_used("2", 1500)
+        self.set_used("3", 800)
+        self.system_state.do_balance()
+        self.now += 60
+        self.set_used("1", 1500)
+        self.system_state.do_balance()
+        self.assertNotEqual(self.xen.target_writes, [])
+        self.assertGreater(self.avail_mem(), 0)
+        self.xen.target_writes.clear()
+        self.now += 1
+        # sum of pref_mem() above all memory: donors are squeezed to their
+        # pref_mem() before acceptors get anything
+        self.set_used("1", 1750)
+        self.set_used("2", 1750)
+        self.assertLessEqual(self.avail_mem(), 0)
+        self.system_state.do_balance()
+        self.assertNotEqual(self.xen.target_writes, [])
+
+    def test_003_balance_with_low_xen_free_memory_not_postponed(self):
+        self.set_used("1", 500)
+        self.system_state.do_balance()
+        self.xen.target_writes.clear()
+        self.now += 1
+        # memory taken by something else, e.g. a domain being created
+        self.xen.mem["99"] = 300 * MB
+        self.system_state.do_balance()
+        self.assertNotEqual(self.xen.target_writes, [])
+
+    def test_020_raised_maxmem_after_balloon_borrow_balanced_at_once(self):
+        self.xen.hotplug_max["3"] = 1200 * MB
+        self.set_used("3", 600)
+        self.system_state.do_balance()
+        self.assertEqual(self.system_state.dom_dict["3"].last_target, 1200 * MB)
+        self.now += 1
+        # Starting another qube borrows a little from qube 3, pulling
+        # last_target below 1200 MiB even though 1200 MiB still caps its share.
+        self.assertTrue(self.system_state.do_balloon(450 * MB))
+        self.assertLess(self.system_state.dom_dict["3"].last_target, 1200 * MB)
+        self.xen.target_writes.clear()
+        self.now += 0.5
+        self.xen.hotplug_max["3"] = 4000 * MB
+        self.set_used("3", 650)
+        self.assertEqual(self.request(), (True, False))
+        self.system_state.do_balance()
+        self.assertGreater(
+            self.system_state.dom_dict["3"].last_target, 1200 * MB
+        )
+
+    def test_021_insignificant_maxmem_raise_skipped_and_kept_armed(self):
+        # Qube 3 sits just below its uncapped share, so raising maxmem moves
+        # less than MIN_TOTAL_MEMORY_TRANSFER and is skipped ...
+        self.xen.hotplug_max["3"] = 2050 * MB
+        self.system_state.do_balance()
+        self.assertEqual(self.system_state.dom_dict["3"].last_target, 2050 * MB)
+        self.xen.target_writes.clear()
+        self.now += 1
+        self.xen.hotplug_max["3"] = 4000 * MB
+        self.assertEqual(self.request(), (False, False))
+        self.system_state.do_balance()
+        self.assertEqual(self.xen.target_writes, [])
+        # ... and the next change, 1 s later, is balanced at once and gives
+        # qube 3 more than its old maximum
+        self.now += 1
+        self.set_used("3", 950)
+        self.assertEqual(self.request(), (True, False))
+        self.system_state.do_balance()
+        self.assertGreater(
+            self.system_state.dom_dict["3"].last_target, 2050 * MB
+        )
+
+    def test_023_maxmem_raised_during_a_balance_is_not_missed(self):
+        self.xen.hotplug_max["3"] = 1200 * MB
+        self.set_used("3", 600)
+        self.system_state.do_balance()
+        self.now += 60
+        set_target = self.xen.domain_set_target_mem
+
+        def set_target_and_raise(domid, target_kb):
+            # qubesd raises the maxmem of qube 3 while this balance runs
+            self.xen.hotplug_max["3"] = 4000 * MB
+            set_target(domid, target_kb)
+
+        self.xen.domain_set_target_mem = set_target_and_raise
+        self.set_used("1", 500)
+        self.system_state.do_balance()
+        self.xen.domain_set_target_mem = set_target
+        self.assertEqual(self.system_state.dom_dict["3"].last_target, 1200 * MB)
+        # that balance still used the old maximum; the next one, 1 s later,
+        # uses the new maximum
+        self.now += 1
+        self.system_state.do_balance()
+        self.assertGreater(
+            self.system_state.dom_dict["3"].last_target, 1200 * MB
         )
