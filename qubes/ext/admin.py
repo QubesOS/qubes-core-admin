@@ -216,6 +216,16 @@ class AdminExtension(qubes.ext.Extension):
         created_by = vm.app.domains[tag.partition("created-by-")[2]]
         tag_with = created_by.features.get("tag-created-vm-with", "")
         for tag_with_single in tag_with.split():
+            if tag_with_single.startswith(
+                PROTECTED_TAG_PREFIXES
+            ) and not isinstance(created_by, qubes.vm.adminvm.AdminVM):
+                vm.log.warning(
+                    "Not adding protected tag %r from tag-created-vm-with "
+                    "of %s",
+                    tag_with_single,
+                    created_by.name,
+                )
+                continue
             vm.tags.add(tag_with_single)
 
     @qubes.ext.handler(
