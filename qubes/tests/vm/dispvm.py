@@ -289,6 +289,7 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
                     delay=unittest.mock.ANY,
                 ),
                 mock.call("domain-create-on-disk"),
+                mock.call("domain-dispvm-created", preload=False),
             ]
         mock_symlink.assert_not_called()
         mock_makedirs.assert_called_once()
@@ -474,6 +475,72 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
                     template=self.appvm,
                 )
             self.assertFalse(mock_domains.get_new_unused_dispid.called)
+
+    def _add_dispvm_handler(self, event, handler):
+        handlers = qubes.vm.dispvm.DispVM.__handlers__[event]
+        handlers.add(handler)
+        self.addCleanup(handlers.discard, handler)
+
+    def _from_appvm(self):
+        orig_getitem = self.app.domains.__getitem__
+        with mock.patch.object(
+            self.app, "domains", wraps=self.app.domains
+        ) as mock_domains:
+            mock_domains.configure_mock(
+                **{
+                    "get_new_unused_dispid": mock.Mock(return_value=42),
+                    "__getitem__.side_effect": orig_getitem,
+                }
+            )
+            return self.loop.run_until_complete(
+                qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+            )
+
+    @mock.patch("os.symlink")
+    @mock.patch("os.makedirs")
+    @mock.patch("qubes.storage.Storage")
+    def test_012_from_appvm_created_event(
+        self, mock_storage, _mock_makedirs, _mock_symlink
+    ):
+        mock_storage.return_value.create.side_effect = self.mock_coro
+        self.appvm.template_for_dispvms = True
+        calls = []
+
+        def handler(vm, event, **kwargs):
+            # the qube is not saved before the handlers ran
+            calls.append((vm.name, event, kwargs, self.app.save.call_count))
+
+        self._add_dispvm_handler("domain-dispvm-created", handler)
+        dispvm = self._from_appvm()
+        self.assertEqual(
+            calls,
+            [("disp42", "domain-dispvm-created", {"preload": False}, 0)],
+        )
+        self.assertEqual(dispvm.name, "disp42")
+        self.app.save.assert_called_once_with()
+
+    @mock.patch("os.symlink")
+    @mock.patch("os.makedirs")
+    @mock.patch("qubes.storage.Storage")
+    def test_013_from_appvm_created_event_failure(
+        self, mock_storage, _mock_makedirs, _mock_symlink
+    ):
+        mock_storage.return_value.create.side_effect = self.mock_coro
+        self.appvm.template_for_dispvms = True
+
+        def handler(vm, event, **kwargs):
+            raise qubes.exc.QubesException("no device for " + vm.name)
+
+        self._add_dispvm_handler("domain-dispvm-created", handler)
+        with mock.patch.object(
+            qubes.vm.dispvm.DispVM, "_auto_cleanup", mock.AsyncMock()
+        ) as mock_cleanup:
+            with self.assertRaisesRegex(
+                qubes.exc.QubesException, "no device for disp42"
+            ):
+                self._from_appvm()
+        mock_cleanup.assert_awaited_once_with()
+        self.app.save.assert_not_called()
 
     @mock.patch("os.symlink")
     @mock.patch("os.makedirs")

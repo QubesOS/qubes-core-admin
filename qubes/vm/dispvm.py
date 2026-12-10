@@ -818,6 +818,18 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         Create a new disposable instance from a given app qube. If preload is
         truthy, the qube is started.
 
+        .. event:: domain-dispvm-created (subject, event, preload)
+
+            Fired on the new disposable after it was created on disk, before
+            it is saved and before it is started. Handlers may be asynchronous
+            and may change the qube, for example assign devices to it. If a
+            handler raises, the disposable is removed and the exception is
+            passed on to the caller.
+
+            :param subject: Event emitter (the disposable)
+            :param event: Event name (``'domain-dispvm-created'``)
+            :param bool preload: Whether the disposable is a preload
+
         :param qubes.vm.appvm.AppVM appvm: template from which the qube \
             should be created
         :param bool preload: Whether to preload a disposable
@@ -830,6 +842,14 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         if preload:
             dispvm.mark_preload()
         await dispvm.create_on_disk()
+        try:
+            await dispvm.fire_event_async(
+                "domain-dispvm-created", preload=preload
+            )
+        except:
+            # Do not leave a half prepared disposable behind.
+            await dispvm._auto_cleanup()  # pylint: disable=protected-access
+            raise
         # Save before a possible unclean shutdown.
         app.save()
         if preload:
