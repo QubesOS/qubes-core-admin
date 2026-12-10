@@ -27,8 +27,9 @@ import os
 import socket
 import sys
 import threading
+import time
 from dataclasses import dataclass
-from typing import Callable, Any
+from typing import Callable, Any, Optional
 
 import xen.lowlevel.xs  # pylint: disable=import-error
 
@@ -49,6 +50,55 @@ system_state = qubes.qmemman.systemstate.SystemState()
 # process requested memory for a new VM, before releasing the lock. Then
 # XS_Watcher will check this flag before processing other event.
 force_refresh_domain_list = False
+#: timer running a balance postponed by system_state.do_balance()
+deferred_balance_timer: Optional[threading.Timer] = None
+
+
+def schedule_deferred_balance():
+    """Start a timer for the balance postponed by do_balance(), if any.
+
+    Must be called with GLOBAL_LOCK held.
+    """
+    global deferred_balance_timer
+    due = system_state.deferred_balance_time
+    if due is None or deferred_balance_timer is not None:
+        return
+    timer = threading.Timer(max(0.0, due - time.monotonic()), deferred_balance)
+    timer.daemon = True
+    timer.start()
+    deferred_balance_timer = timer
+
+
+def deferred_balance():
+    global deferred_balance_timer, force_refresh_domain_list
+    with GLOBAL_LOCK:
+        deferred_balance_timer = None
+        due = system_state.deferred_balance_time
+        if due is not None and due <= time.monotonic():
+            # try later, unless the balance below runs
+            system_state.deferred_balance_time = (
+                time.monotonic()
+                + qubes.qmemman.systemstate.MIN_SURPLUS_BALANCE_INTERVAL_S
+            )
+            try:
+                # XSWatcher must add a new domain first
+                if not (
+                    force_refresh_domain_list
+                    and system_state.has_unknown_domains()
+                ):
+                    force_refresh_domain_list = False
+                    system_state.deferred_balance_time = None
+                    system_state.do_balance()
+            except:  # pylint: disable=bare-except
+                logging.getLogger("qmemman.daemon").exception(
+                    "Deferred balance failed"
+                )
+        try:
+            schedule_deferred_balance()
+        except:  # pylint: disable=bare-except
+            logging.getLogger("qmemman.daemon").exception(
+                "Scheduling a deferred balance failed"
+            )
 
 
 def unique_per_list(list1, list2):
@@ -130,12 +180,15 @@ class XSWatcher:
                 )
                 self.watch_token_dict.pop(domid)
                 system_state.del_domain(domid)
+            global force_refresh_domain_list
+            force_refresh_domain_list = False
 
             if not refresh_only:
                 try:
                     system_state.do_balance()
                 except:  # pylint: disable=bare-except
                     self.log.exception("do_balance() failed")
+                schedule_deferred_balance()
         except:  # pylint: disable=bare-except
             self.log.exception("Updating domain list failed")
         finally:
@@ -164,6 +217,7 @@ class XSWatcher:
                     return
 
                 system_state.refresh_meminfo(domid, untrusted_meminfo_key)
+                schedule_deferred_balance()
             except:  # pylint: disable=bare-except
                 self.log.exception("Updating meminfo for %s failed", domid)
         self.log.debug("GLOBAL_LOCK released")
@@ -189,6 +243,9 @@ class QMemmanReqHandler(socketserver.BaseRequestHandler):
         self.log = logging.getLogger("qmemman.daemon.reqhandler")
 
         got_lock = False
+        # memory was freed for a new domain, which the client may have
+        # created by now
+        got_memory = False
         try:
             # self.request is the TCP socket connected to the client
             while True:
@@ -197,7 +254,7 @@ class QMemmanReqHandler(socketserver.BaseRequestHandler):
                 self.log.debug("data=%r", self.data)
                 if len(self.data) == 0:
                     self.log.info("client disconnected, resuming membalance")
-                    if got_lock:
+                    if got_memory:
                         global force_refresh_domain_list
                         force_refresh_domain_list = True
                     return
@@ -220,6 +277,7 @@ class QMemmanReqHandler(socketserver.BaseRequestHandler):
                     memory = int(data_args[0])
                     if system_state.do_balloon(memory):
                         resp = "OK"
+                        got_memory = True
                 elif ":" in data_args[0]:
                     resp = "FAIL"
                     dom_memset = {
