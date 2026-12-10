@@ -53,6 +53,21 @@ class TestHost(object):
 
 
 class TestVMsCollection(dict):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._dispid = 41
+
+    def get_new_unused_dispid(self):
+        self._dispid += 1
+        return self._dispid
+
+    def __delitem__(self, key):
+        vm = self[key]
+        super().__delitem__(key)
+        self.pop(vm, None)
+        if hasattr(vm, "name"):
+            self.pop(vm.name, None)
+
     def get_vms_connected_to(self, vm):
         return set()
 

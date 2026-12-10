@@ -718,3 +718,277 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
                 sorted(dispvm.is_preload_outdated()["properties"]),
                 sorted(["netvm", "dns", "visible_netmask"]),
             )
+
+    @mock.patch("os.symlink")
+    @mock.patch("os.makedirs")
+    @mock.patch("qubes.storage.Storage")
+    def test_025_start_failure_unnamed_auto_cleanup(
+        self, mock_storage, _mock_makedirs, _mock_symlink
+    ):
+        mock_storage.return_value.create.side_effect = self.mock_coro
+        mock_storage.return_value.remove.side_effect = self.mock_coro
+        self.appvm.template_for_dispvms = True
+        dispvm = self.loop.run_until_complete(
+            qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+        )
+        self.assertTrue(dispvm.auto_cleanup)
+        self.assertIn(dispvm, self.app.domains)
+        self.assertIn(dispvm.name, self.app.domains)
+
+        with mock.patch.object(
+            qubes.vm.qubesvm.QubesVM,
+            "start",
+            side_effect=qubes.exc.QubesMemoryError(dispvm),
+        ), mock.patch.object(
+            dispvm,
+            "kill",
+            side_effect=qubes.exc.QubesVMNotStartedError(dispvm),
+        ), mock.patch.object(
+            dispvm, "remove_from_disk", side_effect=self.mock_coro
+        ) as mock_remove:
+            with self.assertRaises(qubes.exc.QubesMemoryError):
+                self.loop.run_until_complete(dispvm.start())
+            mock_remove.assert_called_once_with()
+
+        self.assertNotIn(dispvm, self.app.domains)
+        self.assertNotIn(dispvm.name, self.app.domains)
+
+    @mock.patch("os.symlink")
+    @mock.patch("os.makedirs")
+    @mock.patch("qubes.storage.Storage")
+    def test_026_start_failure_named_preserved(
+        self, mock_storage, _mock_makedirs, _mock_symlink
+    ):
+        mock_storage.return_value.create.side_effect = self.mock_coro
+        mock_storage.return_value.remove.side_effect = self.mock_coro
+        self.appvm.template_for_dispvms = True
+        dispvm = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            name="test-named-disp",
+            template=self.appvm,
+            auto_cleanup=False,
+        )
+        self.loop.run_until_complete(dispvm.create_on_disk())
+        self.assertFalse(dispvm.auto_cleanup)
+
+        with mock.patch.object(
+            qubes.vm.qubesvm.QubesVM,
+            "start",
+            side_effect=qubes.exc.QubesMemoryError(dispvm),
+        ), mock.patch.object(
+            dispvm,
+            "kill",
+            side_effect=qubes.exc.QubesVMNotStartedError(dispvm),
+        ), mock.patch.object(
+            dispvm, "remove_from_disk", side_effect=self.mock_coro
+        ) as mock_remove:
+            with self.assertRaises(qubes.exc.QubesMemoryError):
+                self.loop.run_until_complete(dispvm.start())
+            mock_remove.assert_not_called()
+
+        self.assertIn(dispvm, self.app.domains)
+        self.assertIn("test-named-disp", self.app.domains)
+
+        # domain-shutdown leaves named disposables intact
+        self.loop.run_until_complete(
+            dispvm.on_domain_shutdown("domain-shutdown")
+        )
+        self.assertIn(dispvm, self.app.domains)
+
+    @mock.patch("os.symlink")
+    @mock.patch("os.makedirs")
+    @mock.patch("qubes.storage.Storage")
+    def test_027_cleanup_halted_unnamed_and_named(
+        self, mock_storage, _mock_makedirs, _mock_symlink
+    ):
+        mock_storage.return_value.create.side_effect = self.mock_coro
+        mock_storage.return_value.remove.side_effect = self.mock_coro
+        self.appvm.template_for_dispvms = True
+        unnamed = self.loop.run_until_complete(
+            qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+        )
+        named = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            name="test-named-disp",
+            template=self.appvm,
+            auto_cleanup=False,
+        )
+        self.loop.run_until_complete(named.create_on_disk())
+
+        for vm in (unnamed, named):
+            # pylint: disable=protected-access
+            vm._domain_stopped_future = asyncio.ensure_future(
+                asyncio.sleep(0), loop=self.loop
+            )
+            with mock.patch.object(
+                vm,
+                "kill",
+                side_effect=qubes.exc.QubesVMNotStartedError(vm),
+            ), mock.patch.object(
+                vm, "remove_from_disk", side_effect=self.mock_coro
+            ) as mock_remove:
+                self.loop.run_until_complete(vm.cleanup(force=True))
+                mock_remove.assert_called_once_with()
+            self.assertNotIn(vm, self.app.domains)
+            # second cleanup() when already removed is a no-op
+            self.loop.run_until_complete(vm.cleanup())
+
+        # _delete_domain() tolerates missing app attribute
+        # pylint: disable=protected-access
+        orphan = object.__new__(qubes.vm.dispvm.DispVM)
+        orphan._domain_stopped_future = None
+        with mock.patch.object(orphan, "_preload_cleanup"):
+            self.loop.run_until_complete(orphan._delete_domain())
+
+    @mock.patch("os.symlink")
+    @mock.patch("os.makedirs")
+    @mock.patch("qubes.storage.Storage")
+    def test_028_start_failure_already_removed_or_pending_stop(
+        self, mock_storage, _mock_makedirs, _mock_symlink
+    ):
+        mock_storage.return_value.create.side_effect = self.mock_coro
+        mock_storage.return_value.remove.side_effect = self.mock_coro
+        self.appvm.template_for_dispvms = True
+        dispvm = self.loop.run_until_complete(
+            qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+        )
+
+        events = []
+
+        async def pending_stop():
+            await asyncio.sleep(0)
+            events.append("stopped_done")
+            raise qubes.exc.QubesException("stop handler error")
+
+        stopped_fut = asyncio.ensure_future(pending_stop(), loop=self.loop)
+        # pylint: disable=protected-access
+        dispvm._domain_stopped_future = stopped_fut
+
+        async def remove_coro():
+            events.append("removed")
+
+        with mock.patch.object(
+            qubes.vm.qubesvm.QubesVM,
+            "start",
+            side_effect=qubes.exc.QubesVMError(dispvm, "boot failed"),
+        ), mock.patch.object(
+            dispvm,
+            "kill",
+            side_effect=qubes.exc.QubesVMNotStartedError(dispvm),
+        ), mock.patch.object(
+            dispvm, "remove_from_disk", side_effect=remove_coro
+        ):
+            with self.assertRaises(qubes.exc.QubesVMError):
+                self.loop.run_until_complete(dispvm.start())
+
+        self.assertIsInstance(stopped_fut.exception(), qubes.exc.QubesException)
+        self.assertEqual(events, ["stopped_done", "removed"])
+        self.assertNotIn(dispvm, self.app.domains)
+
+        # If domain is already absent from app.domains when start() fails
+        # (e.g., deleted via domain-shutdown during a late start failure),
+        # start() must still propagate the exception.
+        with mock.patch.object(
+            qubes.vm.qubesvm.QubesVM,
+            "start",
+            side_effect=qubes.exc.QubesVMNotFoundError(dispvm.name),
+        ):
+            with self.assertRaises(qubes.exc.QubesVMNotFoundError):
+                self.loop.run_until_complete(dispvm.start())
+
+        # Firing domain-shutdown from inside _domain_stopped_future (handlers
+        # run in their own task) must not deadlock, and domain-load cleans up
+        # interrupted preloads.
+        dispvm2 = self.loop.run_until_complete(
+            qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+        )
+        with mock.patch.object(
+            dispvm2, "remove_from_disk", side_effect=self.mock_coro
+        ):
+
+            async def run_shutdown():
+                await dispvm2.fire_event_async("domain-shutdown")
+
+            dispvm2._domain_stopped_future = asyncio.ensure_future(
+                run_shutdown(), loop=self.loop
+            )
+            with mock.patch.object(
+                dispvm2,
+                "kill",
+                side_effect=qubes.exc.QubesVMNotStartedError(dispvm2),
+            ):
+                self.loop.run_until_complete(
+                    asyncio.wait_for(dispvm2.cleanup(), 10)
+                )
+        self.assertNotIn(dispvm2, self.app.domains)
+
+        # Running named disposable cleanup() where kill() succeeds still
+        # deletes the domain in finally, and start() failure where kill()
+        # succeeds re-raises without inline deletion (handled by shutdown).
+        named_running = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            name="test-named-running",
+            template=self.appvm,
+            auto_cleanup=False,
+        )
+        self.loop.run_until_complete(named_running.create_on_disk())
+        with mock.patch.object(
+            named_running, "kill", side_effect=self.mock_coro
+        ), mock.patch.object(
+            named_running, "remove_from_disk", side_effect=self.mock_coro
+        ) as mock_remove:
+            self.loop.run_until_complete(named_running.cleanup())
+            mock_remove.assert_called_once_with()
+        self.assertNotIn(named_running, self.app.domains)
+
+        # If kill() fails unexpectedly on a running named disposable, cleanup()
+        # must propagate the error without removing it from app.domains.
+        named_kill_err = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            name="test-named-kill-err",
+            template=self.appvm,
+            auto_cleanup=False,
+        )
+        self.loop.run_until_complete(named_kill_err.create_on_disk())
+        with mock.patch.object(
+            named_kill_err,
+            "kill",
+            side_effect=qubes.exc.QubesVMError(named_kill_err, "kill failed"),
+        ), mock.patch.object(
+            named_kill_err, "remove_from_disk", side_effect=self.mock_coro
+        ) as mock_remove:
+            with self.assertRaises(qubes.exc.QubesVMError):
+                self.loop.run_until_complete(named_kill_err.cleanup())
+            mock_remove.assert_not_called()
+        self.assertIn(named_kill_err, self.app.domains)
+
+        dispvm3 = self.loop.run_until_complete(
+            qubes.vm.dispvm.DispVM.from_appvm(self.appvm)
+        )
+        with mock.patch.object(
+            qubes.vm.qubesvm.QubesVM,
+            "start",
+            side_effect=qubes.exc.QubesVMError(dispvm3, "late start failure"),
+        ), mock.patch.object(
+            dispvm3, "kill", side_effect=self.mock_coro
+        ), mock.patch.object(
+            dispvm3, "remove_from_disk", side_effect=self.mock_coro
+        ) as mock_remove:
+            with self.assertRaises(qubes.exc.QubesVMError):
+                self.loop.run_until_complete(dispvm3.start())
+            mock_remove.assert_not_called()
+
+        dispvm3.features["preload-dispvm-in-progress"] = True
+        self.app.vmm.offline_mode = False
+        with mock.patch.object(
+            dispvm3, "cleanup", side_effect=self.mock_coro
+        ) as mock_cleanup:
+
+            async def trigger_load():
+                qubes.vm.mix.dvmtemplate.DVMTemplateMixin.on_domain_loaded(
+                    self.appvm, "domain-load"
+                )
+                await asyncio.sleep(0)
+
+            self.loop.run_until_complete(trigger_load())
+            mock_cleanup.assert_called_once_with()

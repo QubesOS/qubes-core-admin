@@ -689,7 +689,9 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         """
         if not self.auto_cleanup:
             return
-        await self._delete_domain()
+        # handlers run in their own task while _domain_stopped_future waits
+        # for them, so waiting for that future here would deadlock
+        await self._delete_domain(wait_for_stop=False)
 
     @qubes.events.handler("domain-remove-from-disk")
     def on_domain_remove_from_disk(self, _event, **_kwargs) -> None:
@@ -943,10 +945,18 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
             )
             self.template.remove_preload_from_list([self.name])
 
-    async def _delete_domain(self) -> None:
+    async def _delete_domain(self, wait_for_stop: bool = True) -> None:
         """
         Delete the disposable qube.
+
+        :param bool wait_for_stop: wait for pending domain-stopped handling
         """
+        if (
+            wait_for_stop
+            and self._domain_stopped_future is not None
+            and not self._domain_stopped_future.done()
+        ):
+            await asyncio.wait([self._domain_stopped_future])
         self._preload_cleanup()
         if not hasattr(self, "app"):
             return
@@ -956,13 +966,16 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         await self.remove_from_disk()
         self.app.save()
 
-    async def cleanup(self) -> None:
+    async def cleanup(self, force: bool = False) -> None:
         """
         Clean up after the disposable.
 
         This stops the disposable qube and removes it from the store.
         This method modifies :file:`qubes.xml` file.
+
+        :param bool force: Deprecated; kept for API compatibility.
         """
+        # pylint: disable=unused-argument
         if self not in self.app.domains:
             return
         try:
@@ -970,9 +983,8 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         except qubes.exc.QubesVMNotStartedError:
             if self.auto_cleanup:
                 await self._delete_domain()
-        finally:
-            if not self.auto_cleanup:
-                await self._delete_domain()
+        if not self.auto_cleanup:
+            await self._delete_domain()
 
     async def start(self, **kwargs):
         """
@@ -989,7 +1001,7 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
             await super().start(**kwargs)
         except:
             if self not in self.app.domains:
-                return
+                raise
             try:
                 await self.kill()
             except qubes.exc.QubesVMNotStartedError:
