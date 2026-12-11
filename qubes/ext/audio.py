@@ -67,7 +67,7 @@ class AUDIO(qubes.ext.Extension):
 
         # It is needed to filter these events because
         # vm.is_running() is not yet available.
-        if event not in ("domain-init", "domain-load"):
+        if event not in ("domain-init", "domain-load", "clone-properties"):
             self.set_qubesdb_audiovm(subject)
 
     @qubes.ext.handler("domain-pre-shutdown")
@@ -91,6 +91,15 @@ class AUDIO(qubes.ext.Extension):
                 self.on_property_set(
                     vm, event, name="audiovm", newvalue=vm.audiovm
                 )
+
+    @qubes.ext.handler("clone-properties")
+    def on_clone_properties(self, vm, event, src, proplist):
+        # clone_properties() does not fire property-set:audiovm, so the tag
+        # added on domain-init for the default audiovm would stay
+        if hasattr(vm, "audiovm"):
+            self.set_tag_and_qubesdb_entry(
+                subject=vm, event=event, newvalue=vm.audiovm
+            )
 
     @qubes.ext.handler("property-reset:audiovm")
     def on_property_reset(self, subject, event, name, oldvalue=None):

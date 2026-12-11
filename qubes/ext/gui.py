@@ -106,6 +106,13 @@ class GUI(qubes.ext.Extension):
             )
             vm.guivm = None
 
+    @qubes.ext.handler("clone-properties")
+    def on_clone_properties(self, vm, event, src, proplist):
+        # clone_properties() does not fire property-set:guivm, so the tag
+        # added on domain-init for the default guivm would stay
+        if hasattr(vm, "guivm"):
+            self.on_property_set(vm, event, name="guivm", newvalue=vm.guivm)
+
     @qubes.ext.handler("property-reset:guivm")
     def on_property_reset(self, subject, event, name, oldvalue=None):
         newvalue = getattr(subject, "guivm", None)

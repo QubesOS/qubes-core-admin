@@ -1290,6 +1290,52 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
 
         self.assertNotIn("test-pool", self.app.pools)
 
+    def test_120_dispvm_guivm_tags(self):
+        sys_gui = self.app.add_new_vm(
+            "AppVM",
+            name="sys-gui",
+            guivm="dom0",
+            template=self.template,
+            label="red",
+        )
+        self.app.default_guivm = sys_gui
+        for guivm, expected in (
+            ("dom0", {"guivm-dom0"}),
+            (None, set()),
+        ):
+            with self.subTest(guivm=guivm):
+                self.appvm.guivm = guivm
+                dispvm = self.app.add_new_vm("DispVM", template=self.appvm)
+                self.assertEqual(dispvm.guivm, self.appvm.guivm)
+                self.assertEqual(
+                    {t for t in dispvm.tags if t.startswith("guivm-")},
+                    expected,
+                )
+                del self.app.domains[dispvm]
+
+    def test_121_dispvm_audiovm_tags(self):
+        sys_audio = self.app.add_new_vm(
+            "AppVM",
+            name="sys-audio",
+            audiovm="dom0",
+            template=self.template,
+            label="red",
+        )
+        self.app.default_audiovm = sys_audio
+        for audiovm, expected in (
+            ("dom0", {"audiovm-dom0"}),
+            (None, set()),
+        ):
+            with self.subTest(audiovm=audiovm):
+                self.appvm.audiovm = audiovm
+                dispvm = self.app.add_new_vm("DispVM", template=self.appvm)
+                self.assertEqual(dispvm.audiovm, self.appvm.audiovm)
+                self.assertEqual(
+                    {t for t in dispvm.tags if t.startswith("audiovm-")},
+                    expected,
+                )
+                del self.app.domains[dispvm]
+
     def test_200_remove_template(self):
         self.app.add_new_vm(
             "AppVM", name="test-vm", template=self.template, label="red"
