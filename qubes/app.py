@@ -383,7 +383,19 @@ class QubesHost:
         self._fetch()
         return "hvm_directio" in self._physinfo["virt_caps"]
 
-    def get_vm_stats(self):
+    def is_stats_cache_valid(self) -> bool:
+        """
+        Check if statistics cache is still valid.
+        """
+        if not self.stats_cache_data or not self.stats_cache_time:
+            return False
+        current_time = time.monotonic()
+        time_diff = current_time - self.stats_cache_time
+        if time_diff >= self.app.stats_interval:
+            return False
+        return True
+
+    def get_vm_stats(self, only_domid=None):
         """Measure cpu usage for all domains at once.
 
         If previous measurements exists, CPU usage will be given in percents of
@@ -487,12 +499,10 @@ class QubesHost:
         """
         # pylint: disable=too-many-statements
 
-        current_time = time.monotonic()
-        if self.stats_cache_time:
-            time_diff = current_time - self.stats_cache_time
-            if time_diff < self.app.stats_interval:
-                return self.stats_cache_time, self.stats_cache_data
+        if not only_domid and self.is_stats_cache_valid():
+            return self.stats_cache_time, self.stats_cache_data
 
+        current_time = time.monotonic()
         previous = self.stats_cache_data
         current = {}
         if self.app.vmm.is_xen:
