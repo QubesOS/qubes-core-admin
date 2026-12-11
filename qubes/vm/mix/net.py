@@ -778,3 +778,32 @@ class NetVMMixin(qubes.events.Emitter):
         if self._firewall is None:
             self._firewall = qubes.firewall.Firewall(self)
         return self._firewall
+
+    @qubes.events.handler("domain-load")
+    def on_domain_load_firewall(self, event):
+        """Load firewall rules so expire timers are scheduled."""
+        # pylint: disable=unused-argument
+        try:
+            _ = self.firewall
+        except (
+            OSError,
+            ValueError,
+            lxml.etree.XMLSyntaxError,
+            qubes.exc.QubesException,
+        ) as err:
+            self.log.warning(
+                "Failed to load firewall rules for %s: %s",
+                self.name,
+                str(err),
+            )
+
+    @qubes.events.handler("domain-remove-from-disk")
+    def on_domain_remove_from_disk_net(self, _event, **_kwargs):
+        if self._firewall is not None:
+            self._firewall.close()
+
+    def close(self):
+        if self._firewall is not None:
+            self._firewall.close()
+            self._firewall = None
+        super().close()

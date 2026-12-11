@@ -241,7 +241,7 @@ class Expire(RuleOption):
 
     @property
     def expired(self):
-        return self.datetime < datetime.datetime.now()
+        return self.datetime <= datetime.datetime.now()
 
 
 class Comment(RuleOption):
@@ -448,6 +448,7 @@ class Firewall:
         self.vm = vm
         #: firewall rules
         self.rules = []
+        self._expire_timer = None
 
         if load:
             self.load()
@@ -480,8 +481,9 @@ class Firewall:
             new_rule.clone_properties(rule)
             rules.append(new_rule)
         self.rules = rules
+        self._schedule_expire(self._nearest_expire())
 
-    def load(self):
+    def _load_rules(self):
         """Load firewall settings from a file"""
         firewall_conf = os.path.join(self.vm.dir_path, self.vm.firewall_conf)
         if os.path.exists(firewall_conf):
@@ -500,6 +502,11 @@ class Firewall:
         else:
             self.load_defaults()
 
+    def load(self):
+        """Load firewall settings from a file"""
+        self._load_rules()
+        self._schedule_expire(self._nearest_expire())
+
     def load_v2(self, xml_root):
         """Load new (Qubes >= 4.0) firewall XML format"""
         xml_rules = xml_root.find("rules")
@@ -507,30 +514,109 @@ class Firewall:
             rule = Rule(xml_rule)
             self.rules.append(rule)
 
+    def _nearest_expire(self):
+        """Return earliest expiration time among current rules, or None."""
+        return min(
+            (rule.expire.datetime for rule in self.rules if rule.expire),
+            default=None,
+        )
+
     def _expire_rules(self):
-        """Function called to reload expired rules"""
-        self.load()
-        # this will both save rules skipping those expired and trigger
-        # QubesDB update; and possibly schedule another timer
-        self.save()
+        """Remove expired rules from ``self.rules``.
 
-    def save(self):
-        """Save firewall rules to a file"""
-        firewall_conf = os.path.join(self.vm.dir_path, self.vm.firewall_conf)
+        Return ``(expired, nearest_expire)`` where ``expired`` is True if any
+        rule was removed and ``nearest_expire`` is the earliest remaining
+        expiration time, or ``None`` if no remaining rule expires.
+        """
+        now = datetime.datetime.now()
+        new_rules = []
+        expired = False
         nearest_expire = None
-
-        xml_root = lxml.etree.Element("firewall", version=str(2))
-
-        xml_rules = lxml.etree.Element("rules")
         for rule in self.rules:
             if rule.expire:
-                if rule.expire and rule.expire.expired:
+                if rule.expire.datetime <= now:
+                    expired = True
                     continue
                 if (
                     nearest_expire is None
                     or rule.expire.datetime < nearest_expire
                 ):
                     nearest_expire = rule.expire.datetime
+            new_rules.append(rule)
+        if expired:
+            self.rules = new_rules
+        return expired, nearest_expire
+
+    def _on_expire_timer(self):
+        """Timer callback to reload and drop expired rules."""
+        self.close()
+        if self.vm not in self.vm.app.domains:
+            return
+        firewall_conf = os.path.join(self.vm.dir_path, self.vm.firewall_conf)
+        nearest_expire = None
+        try:
+            has_file = os.path.exists(firewall_conf)
+            if has_file:
+                self._load_rules()
+            expired, nearest_expire = self._expire_rules()
+            if not expired:
+                return
+            if has_file:
+                # save() writes remaining rules, fires firewall-changed,
+                # and schedules the next timer
+                self.save()
+                nearest_expire = None
+            else:
+                self.vm.fire_event("firewall-changed")
+        except (
+            OSError,
+            ValueError,
+            lxml.etree.XMLSyntaxError,
+            qubes.exc.QubesException,
+        ) as err:
+            self.vm.log.warning(
+                "Failed to expire firewall rules for %s: %s",
+                self.vm.name,
+                str(err),
+            )
+        finally:
+            if self._expire_timer is None and self.vm in self.vm.app.domains:
+                self._schedule_expire(nearest_expire)
+
+    def _schedule_expire(self, nearest_expire):
+        """Schedule expiration callback for ``nearest_expire``."""
+        self.close()
+        if nearest_expire is None or self.vm.app.vmm.offline_mode:
+            return
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            return
+        if loop.is_closed():
+            return
+        # by documentation call_at use loop.time() clock, which not
+        # necessary must be the same as time module; calculate delay and
+        # use call_later instead
+        expire_when = (nearest_expire - datetime.datetime.now()).total_seconds()
+        delay = 0.0 if expire_when <= 0.0 else expire_when + 0.01
+        self._expire_timer = loop.call_later(delay, self._on_expire_timer)
+
+    def close(self):
+        """Cancel any pending rule expiration timer."""
+        if self._expire_timer is not None:
+            self._expire_timer.cancel()
+            self._expire_timer = None
+
+    def save(self):
+        """Save firewall rules to a file"""
+        firewall_conf = os.path.join(self.vm.dir_path, self.vm.firewall_conf)
+
+        _, nearest_expire = self._expire_rules()
+
+        xml_root = lxml.etree.Element("firewall", version=str(2))
+
+        xml_rules = lxml.etree.Element("rules")
+        for rule in self.rules:
             xml_rule = lxml.etree.Element("rule")
             xml_rule.append(rule.xml_properties())
             xml_rules.append(xml_rule)
@@ -549,15 +635,10 @@ class Firewall:
             self.vm.log.error(msg)
             raise qubes.exc.QubesException(msg)
 
-        self.vm.fire_event("firewall-changed")
-
-        if nearest_expire and not self.vm.app.vmm.offline_mode:
-            loop = asyncio.get_event_loop()
-            # by documentation call_at use loop.time() clock, which not
-            # necessary must be the same as time module; calculate delay and
-            # use call_later instead
-            expire_when = nearest_expire - datetime.datetime.now()
-            loop.call_later(expire_when.total_seconds(), self._expire_rules)
+        try:
+            self.vm.fire_event("firewall-changed")
+        finally:
+            self._schedule_expire(nearest_expire)
 
     def qdb_entries(self, addr_family=None):
         """Return firewall settings serialized for QubesDB entries
