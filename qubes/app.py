@@ -2007,6 +2007,114 @@ class Qubes(qubes.PropertyHolder):
                         "Stopping storage for a qube raised an exception"
                     )
 
+    def init_power_state(self):
+        """
+        Sets initial power state of each domain during qubesd startup, in order
+        to avoid:
+
+        - Querying the state of each domain, which is slow
+        - Sending extraneous events on ``libvirt_reconnect``, which can cause
+          problems on events that shouldn't be fired multiple times
+        """
+        seen = {}
+        if self.vmm.is_xen:
+            info = self.vmm.xc.domain_getinfo(0, 1024)
+            for domain in info:
+                power_state = None
+                is_running = None
+                name = self.get_name_from_domid(domain["domid"])
+                if not name or name.endswith("-dm"):
+                    continue
+                if name == "Domain-0":
+                    name = "dom0"
+                qube = self.domains[name]
+                if not isinstance(qube, qubes.vm.qubesvm.QubesVM):
+                    continue
+                if domain["dying"]:
+                    is_running = False
+                    power_state = "Halted"
+                elif domain["crashed"]:
+                    is_running = False
+                    power_state = "Crashed"
+                elif domain["blocked"] or domain["running"]:
+                    is_running = True
+                    power_state = "Running"
+                elif domain["paused"]:
+                    is_running = True
+                    power_state = "Paused"
+                elif domain["shutdown"] and domain["shutdown_reason"] == 2:
+                    # SHUTDOWN_suspend
+                    # https://github.com/xen-project/xen/blob/f0afc445e94540f0ebc60905225b11b28da822c6/xen/include/public/sched.h#L158-L162
+                    is_running = True
+                    power_state = "Suspended"
+                if is_running is not None:
+                    seen[qube] = {
+                        "is_running": is_running,
+                        "power_state": power_state,
+                    }
+        else:
+            inactive = self.vmm.libvirt_conn.listAllDomains(
+                libvirt.VIR_CONNECT_GET_ALL_DOMAINS_STATS_INACTIVE
+            )
+            active = self.vmm.libvirt_conn.listAllDomains(
+                libvirt.VIR_CONNECT_GET_ALL_DOMAINS_STATS_ACTIVE
+            )
+            running = self.vmm.libvirt_conn.listAllDomains(
+                libvirt.VIR_CONNECT_GET_ALL_DOMAINS_STATS_RUNNING
+            )
+            paused = self.vmm.libvirt_conn.listAllDomains(
+                libvirt.VIR_CONNECT_GET_ALL_DOMAINS_STATS_PAUSED
+            )
+            other = self.vmm.libvirt_conn.listAllDomains(
+                libvirt.VIR_CONNECT_GET_ALL_DOMAINS_STATS_OTHER
+            )
+            for domain in inactive:
+                qube = self.domains[domain.name()]
+                if not isinstance(qube, qubes.vm.qubesvm.QubesVM):
+                    continue
+                seen[qube] = {
+                    "is_running": False,
+                    "power_state": "Halted",
+                }
+            for domain in active:
+                power_state = None
+                is_running = None
+                if name == "Domain-0":
+                    name = "dom0"
+                qube = self.domains[domain.name()]
+                if not isinstance(qube, qubes.vm.qubesvm.QubesVM):
+                    continue
+                is_running = True
+                if domain in running:
+                    power_state = "Running"
+                elif domain in paused:
+                    power_state = "Paused"
+                elif (
+                    domain in other
+                    and domain.state()[0] == libvirt.VIR_DOMAIN_PMSUSPENDED
+                ):
+                    power_state = "Suspended"
+                if is_running is not None:
+                    seen[qube] = {
+                        "is_running": is_running,
+                        "power_state": power_state,
+                    }
+        for qube in self.domains:
+            if qube in seen:
+                continue
+            if not isinstance(qube, qubes.vm.qubesvm.QubesVM):
+                continue
+            qube.log.info("Qube not found in VMM, power state set to Halted")
+            seen[qube] = {
+                "is_running": False,
+                "power_state": "Halted",
+            }
+        for qube, props in seen.items():
+            qube.init_power_state(
+                is_running=props["is_running"],
+                power_state=props["power_state"],
+            )
+
     def register_event_handlers(self, old_connection=None):
         """Register libvirt event handlers, which will translate libvirt
         events into qubes.events. This function should be called only in
@@ -2025,6 +2133,8 @@ class Qubes(qubes.PropertyHolder):
             for vm in self.domains.values():
                 if isinstance(vm, qubes.vm.qubesvm.QubesVM):
                     vm.libvirt_reconnect()
+        else:
+            self.init_power_state()
 
     def deregister_event_handlers(self, old_connection):
         """

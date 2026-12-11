@@ -2792,6 +2792,18 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             return self.default_user
         return bootmode_default_user
 
+    def init_power_state(self, is_running, power_state):
+        """
+        Sets initial power state during qubesd startup. See
+        ``qubes.app.Qubes.init_power_state``.
+        """
+        self.log.info(
+            "Setting initial power state to %s (running=%s)",
+            power_state, is_running
+        )
+        self._is_running = is_running
+        self._power_state = power_state
+
     def get_power_state(self):
         """
         Get cached power state as a string.
