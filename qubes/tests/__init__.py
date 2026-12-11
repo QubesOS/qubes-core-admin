@@ -46,7 +46,9 @@ import time
 import traceback
 import unittest
 import unittest.mock
+from collections.abc import Collection, Iterable
 from distutils import spawn
+from typing import TYPE_CHECKING, Union, cast
 
 import gc
 import lxml.etree
@@ -66,10 +68,19 @@ import qubes.ext.pci
 import qubes.tests.never_awaited
 import qubes.vm.appvm
 import qubes.vm.dispvm
+import qubes.vm.qubesvm
 import qubes.vm.standalonevm
 import qubes.vm.templatevm
 
+from qubes import Qubes
 from qubes.log import Formatter
+from qubes.vm.qubesvm import QubesVM
+
+if TYPE_CHECKING:
+    from qubesadmin.tests.integ import AsyncVM
+
+# a qube of the test qubesd, or of the system one through the Admin API
+AnyVM = Union["QubesVM", "AsyncVM"]
 
 XMLPATH = "/var/lib/qubes/qubes-test.xml"
 CLASS_XMLPATH = "/var/lib/qubes/qubes-class-test.xml"
@@ -845,6 +856,414 @@ class QubesTestCase(unittest.TestCase):
             return VMPREFIX + name
 
 
+def setup_syslog() -> None:
+    """Send logs of system tests to syslog (once per process)"""
+    global ha_syslog
+    if ha_syslog is None:
+        ha_syslog = logging.handlers.SysLogHandler("/dev/log")
+        loglevel = logging.INFO
+        debug = bool(loglevel == logging.DEBUG)
+        ha_syslog.setFormatter(Formatter(debug=debug))
+        logging.root.addHandler(ha_syslog)
+        logging.root.setLevel(loglevel)
+
+
+async def _remove_vm_qubes_async(vm: QubesVM) -> None:
+    """Remove vm from its app and from disk, then its libvirt domain and
+    directory if they remain.
+    """
+    vmname = vm.name
+    app = vm.app
+
+    try:
+        del app.domains[vm.qid]
+    except KeyError:
+        pass
+
+    try:
+        await vm.remove_from_disk()
+    except:  # pylint: disable=bare-except
+        pass
+
+    vm.close()
+    del vm
+
+    app.save()
+    del app
+
+    # Now ensure it really went away. This may not have happened,
+    # for example if vm.libvirt_domain malfunctioned.
+    try:
+        conn = libvirt.open(qubes.config.defaults["libvirt_uri"])
+    except:  # pylint: disable=bare-except
+        pass
+    else:
+        try:
+            dom = conn.lookupByName(vmname)
+        except:  # pylint: disable=bare-except
+            pass
+        else:
+            _remove_vm_libvirt(dom)
+        conn.close()
+
+    _remove_vm_disk(vmname)
+
+
+def _remove_vm_libvirt(dom: libvirt.virDomain) -> None:
+    """Stop the libvirt domain dom if it runs, and undefine it."""
+    try:
+        dom.destroy()
+    except libvirt.libvirtError:  # not running
+        pass
+    dom.undefine()
+
+
+def _remove_vm_disk(vmname: str) -> None:
+    """Remove the directory of the qube vmname from the appvms and templates
+    dirs.
+    """
+    for dirspec in ("qubes_appvms_dir", "qubes_templates_dir"):
+        dirpath = os.path.join(
+            qubes.config.qubes_base_dir,
+            qubes.config.system_path[dirspec],
+            vmname,
+        )
+        if os.path.exists(dirpath):
+            if os.path.isdir(dirpath):
+                shutil.rmtree(dirpath)
+            else:
+                os.unlink(dirpath)
+
+
+def _remove_vm_disk_lvm(
+    prefix: str = VMPREFIX, keep: Collection[str] = ()
+) -> None:
+    """Remove LVM volumes with given prefix, except those of the VMs in keep.
+
+    This is "a bit" drastic, as it removes volumes regardless of volume group,
+    thin pool etc. But we assume no important data on test system.
+    """
+    try:
+        output = subprocess.check_output(
+            [
+                "lvs",
+                "--noheadings",
+                "-o",
+                "vg_name,name",
+                "--separator",
+                "/",
+            ]
+        ).decode()
+        # vm-NAME-private...: a kept name keeps also those of NAME-other,
+        # which is the safe side
+        volumes = [
+            vol.strip()
+            for vol in output.splitlines()
+            if ("/vm-" + prefix) in vol
+            and not any(("/vm-" + name + "-") in vol for name in keep)
+        ]
+        if not volumes:
+            return
+        subprocess.check_call(
+            ["sudo", "lvremove", "-f"] + volumes,
+            stdout=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        pass
+
+
+async def remove_vms_async(
+    vms: Iterable[QubesVM],
+    app: Qubes | None = None,
+) -> None:
+    """Kill and remove VMs, breaking dependencies between them first.
+
+    :param app: the test's app. If its default netvm is Whonix, the VMs are
+        unregistered from it first.
+    """
+    vms = list(vms)
+    if not vms:
+        return
+
+    # workaround for https://phabricator.whonix.org/T930
+    # unregister all the VMs from sys-whonix, otherwise it will start them
+    # again (possibly in further test)
+    if app is not None and "whonix" in app.default_netvm.name:
+        for vm in vms:
+            try:
+                await app.default_netvm.run_service_for_stdio(
+                    "whonix.NewStatus+{}_shutdown".format(vm.name)
+                )
+            except:
+                pass
+
+    locked_vms = set()
+    # first take startup lock
+    for vm in vms:
+        await vm.startup_lock.acquire()
+        locked_vms.add(vm)
+
+    # first kill all the domains, to avoid side effects of changing netvm
+    for vm in vms:
+        try:
+            # XXX .is_running() may throw libvirtError if undefined
+            if vm.is_running():
+                await vm.kill()
+        except:  # pylint: disable=bare-except
+            pass
+    # break dependencies
+    for vm in vms:
+        for attr in (
+            "default_dispvm",
+            "netvm",
+            "management_dispvm",
+            "guivm",
+            "audiovm",
+            "relayvm",
+        ):
+            if getattr(vm, attr, None) in vms:
+                setattr(vm, attr, None)
+    # take app instance from any VM to be removed
+    vms_app = vms[0].app
+    if vms_app.default_dispvm in vms:
+        vms_app.default_dispvm = None
+    if vms_app.default_netvm in vms:
+        vms_app.default_netvm = None
+    if vms_app.management_dispvm in vms:
+        vms_app.management_dispvm = None
+    if vms_app.default_audiovm in vms:
+        vms_app.default_audiovm = None
+    if vms_app.default_guivm in vms:
+        vms_app.default_guivm = None
+    del vms_app
+    # then remove in reverse topological order (wrt template), using naive
+    # algorithm
+    # this heavily depends on lack of template loops, but those are
+    # impossible
+    while vms:
+        vm = vms.pop(0)
+        # make sure that all connected VMs are going to be removed,
+        # otherwise this will loop forever
+        child_vms = list(getattr(vm, "appvms", []))
+        assert all(x in vms for x in child_vms)
+        if child_vms:
+            # if still something use this VM, put it at the end of queue
+            # and try next one
+            vms.append(vm)
+            continue
+        await _remove_vm_qubes_async(vm)
+
+    # release startup_lock, if anything was waiting at vm.start(),
+    # it will detect the VM is gone
+    for vm in locked_vms:
+        vm.startup_lock.release()
+
+
+def find_test_vms(
+    app: Qubes,
+    host_app: Qubes,
+    prefixes: Collection[str],
+) -> list[QubesVM]:
+    """Return the VMs of app with a test name prefix, and the DispVMs that are
+    not in host_app"""
+    return [
+        vm
+        for vm in app.domains
+        if any(vm.name.startswith(prefix) for prefix in prefixes)
+        or (
+            isinstance(vm, qubes.vm.dispvm.DispVM)
+            and vm.name not in host_app.domains
+        )
+    ]
+
+
+def system_qube_names() -> set[str]:
+    """Names of the qubes in the system qubes.xml"""
+    tree = lxml.etree.parse(
+        os.path.join(
+            qubes.config.qubes_base_dir,
+            qubes.config.system_path["qubes_store_filename"],
+        )
+    )
+    return {
+        cast(str, prop.text)
+        for prop in tree.iterfind(
+            "./domains/domain/properties/property[@name='name']"
+        )
+    }
+
+
+def remove_test_vm_leftovers(
+    prefixes: Collection[str],
+    keep: Collection[str] = (),
+) -> None:
+    """Remove the libvirt domains, VM directories and LVM volumes with a test
+    name prefix, except those of the VMs in keep"""
+    conn = libvirt.open(qubes.config.defaults["libvirt_uri"])
+    for dom in conn.listAllDomains():
+        if dom.name() in keep:
+            continue
+        if any(dom.name().startswith(prefix) for prefix in prefixes):
+            _remove_vm_libvirt(dom)
+    conn.close()
+
+    vmnames = set()
+    for dirspec in ("qubes_appvms_dir", "qubes_templates_dir"):
+        dirpath = os.path.join(
+            qubes.config.qubes_base_dir, qubes.config.system_path[dirspec]
+        )
+        if not os.path.exists(dirpath):
+            continue
+        for name in os.listdir(dirpath):
+            if name in keep:
+                continue
+            if any(name.startswith(prefix) for prefix in prefixes):
+                vmnames.add(name)
+    for vmname in vmnames:
+        _remove_vm_disk(vmname)
+    for prefix in prefixes:
+        _remove_vm_disk_lvm(prefix, keep)
+
+
+def create_bootable_iso() -> str:
+    """Create simple bootable ISO image and return its path. The caller removes
+    it.
+
+    Type 'halt' to it to terminate that VM.
+    """
+    output_fd, output_path = tempfile.mkstemp(".iso")
+    os.close(output_fd)
+    try:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            f = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.mkdir("os", mode=0o755, dir_fd=f)
+                os.mkdir("iso", mode=0o755, dir_fd=f)
+                os.mkdir("os/images", mode=0o755, dir_fd=f)
+                os.mkdir("os/EFI", mode=0o755, dir_fd=f)
+                os.mkdir("os/EFI/BOOT", mode=0o755, dir_fd=f)
+                with open(
+                    f"/proc/self/fd/{f}/os/images/boot_hybrid.img", "wb"
+                ) as v:
+                    subprocess.check_call(
+                        [
+                            "grub2-mkimage",
+                            "-O",
+                            "i386-pc-eltorito",
+                            "-d",
+                            "/usr/lib/grub/i386-pc",
+                            "-p",
+                            "/boot/grub2",
+                            "iso9660",
+                            "biosdisk",
+                            "halt",
+                        ],
+                        stdout=v,
+                    )
+                with open(
+                    f"/proc/self/fd/{f}/os/EFI/BOOT/BOOTX64.EFI", "wb"
+                ) as v:
+                    subprocess.check_call(
+                        [
+                            "grub2-mkimage",
+                            "-O",
+                            "x86_64-efi",
+                            "-d",
+                            "/usr/lib/grub/x86_64-efi",
+                            "-p",
+                            "/boot/grub2",
+                            "iso9660",
+                            "disk",
+                            "halt",
+                        ],
+                        stdout=v,
+                    )
+                graft_path = ".=" + os.path.join(tmp_dir, "os").replace(
+                    "\\", "\\\\"
+                ).replace("=", "\\=")
+                efiboot_img = os.path.join(tmp_dir, "os/images/efiboot.img")
+                subprocess.check_call(
+                    [
+                        "sudo",
+                        "mkefiboot",
+                        "--label=ANACONDA",
+                        os.path.join(tmp_dir, "os/EFI/BOOT"),
+                        efiboot_img,
+                    ]
+                )
+                subprocess.check_call(["sudo", "chmod", "-R", "go+rX", tmp_dir])
+                subprocess.check_call(
+                    [
+                        "xorrisofs",
+                        "-o",
+                        output_path,
+                        "--grub2-mbr",
+                        "os/images/boot_hybrid.img",
+                        "--mbr-force-bootable",
+                        "--gpt-iso-bootable",
+                        "-partition_offset",
+                        "16",
+                        "-append_partition",
+                        "2",
+                        "0xef",
+                        efiboot_img,
+                        "-iso_mbr_part_type",
+                        "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+                        "-appended_part_as_gpt",
+                        "-c",
+                        "boot.cat",
+                        "--boot-catalog-hide",
+                        "-eltorito-boot",
+                        "images/boot_hybrid.img",
+                        "-no-emul-boot",
+                        "-boot-load-size",
+                        "4",
+                        "-boot-info-table",
+                        "--grub2-boot-info",
+                        "-eltorito-alt-boot",
+                        "-e",
+                        "--interval:appended_partition_2:all::",
+                        "-no-emul-boot",
+                        "-graft-points",
+                        graft_path,
+                        "boot/grub2/i386-pc=/usr/lib/grub/i386-pc",
+                        "boot/grub2/x86_64-efi=/usr/lib/grub/x86_64-efi",
+                    ],
+                    cwd=tmp_dir,
+                )
+            finally:
+                os.close(f)
+    except BaseException:
+        os.unlink(output_path)
+        raise
+    return output_path
+
+
+async def create_remote_file(
+    vm: AnyVM, filename: str, content: str, mode: int = 0o755
+) -> None:
+    """Write content to a file in a running VM, as root"""
+    await vm.run_for_stdio(
+        "cat > {0}; chmod {1:o} {0}".format(shlex.quote(filename), mode),
+        user="root",
+        input=content.encode("utf-8"),
+    )
+
+
+def qrexec_policy(
+    service: str,
+    source: str | AnyVM,
+    destination: str | AnyVM,
+    allow: bool = True,
+    action: str | None = None,
+) -> "_QrexecPolicyContext":
+    """Context manager allowing qrexec calls while it is active, see
+    :py:meth:`SystemTestCase.qrexec_policy`"""
+    return _QrexecPolicyContext(
+        service, source, destination, allow=allow, action=action
+    )
+
+
 class SystemTestCase(QubesTestCase):
     """
     Mixin for integration tests. All the tests here should use self.app
@@ -888,14 +1307,7 @@ class SystemTestCase(QubesTestCase):
 
         self.remove_test_vms()
 
-        global ha_syslog
-        if ha_syslog is None:
-            ha_syslog = logging.handlers.SysLogHandler("/dev/log")
-            loglevel = logging.INFO
-            debug = bool(loglevel == logging.DEBUG)
-            ha_syslog.setFormatter(Formatter(debug=debug))
-            logging.root.addHandler(ha_syslog)
-            logging.root.setLevel(loglevel)
+        setup_syslog()
 
         self.log.critical("starting")
 
@@ -1094,187 +1506,18 @@ class SystemTestCase(QubesTestCase):
             )
             self.created_pool = True
 
-    def _remove_vm_qubes(self, vm):
-        vmname = vm.name
-        app = vm.app
-
-        try:
-            del app.domains[vm.qid]
-        except KeyError:
-            pass
-
-        try:
-            self.loop.run_until_complete(vm.remove_from_disk())
-        except:  # pylint: disable=bare-except
-            pass
-
-        vm.close()
-        del vm
-
-        app.save()
-        del app
-
-        # Now ensure it really went away. This may not have happened,
-        # for example if vm.libvirt_domain malfunctioned.
-        try:
-            conn = libvirt.open(qubes.config.defaults["libvirt_uri"])
-        except:  # pylint: disable=bare-except
-            pass
-        else:
-            try:
-                dom = conn.lookupByName(vmname)
-            except:  # pylint: disable=bare-except
-                pass
-            else:
-                self._remove_vm_libvirt(dom)
-            conn.close()
-
-        self._remove_vm_disk(vmname)
-
-    @staticmethod
-    def _remove_vm_libvirt(dom):
-        try:
-            dom.destroy()
-        except libvirt.libvirtError:  # not running
-            pass
-        dom.undefine()
-
-    @staticmethod
-    def _remove_vm_disk(vmname):
-        for dirspec in ("qubes_appvms_dir", "qubes_templates_dir"):
-            dirpath = os.path.join(
-                qubes.config.qubes_base_dir,
-                qubes.config.system_path[dirspec],
-                vmname,
-            )
-            if os.path.exists(dirpath):
-                if os.path.isdir(dirpath):
-                    shutil.rmtree(dirpath)
-                else:
-                    os.unlink(dirpath)
-
-    @staticmethod
-    def _remove_vm_disk_lvm(prefix=VMPREFIX):
-        """Remove LVM volumes with given prefix
-
-        This is "a bit" drastic, as it removes volumes regardless of volume
-        group, thin pool etc. But we assume no important data on test system.
-        """
-        try:
-            volumes = subprocess.check_output(
-                [
-                    "lvs",
-                    "--noheadings",
-                    "-o",
-                    "vg_name,name",
-                    "--separator",
-                    "/",
-                ]
-            ).decode()
-            if ("/vm-" + prefix) not in volumes:
-                return
-            subprocess.check_call(
-                ["sudo", "lvremove", "-f"]
-                + [
-                    vol.strip()
-                    for vol in volumes.splitlines()
-                    if ("/vm-" + prefix) in vol
-                ],
-                stdout=subprocess.DEVNULL,
-            )
-        except subprocess.CalledProcessError:
-            pass
-
     def remove_vms(self, vms):
-        vms = list(vms)
-        if not vms:
-            return
-        # workaround for https://phabricator.whonix.org/T930
-        # unregister all the VMs from sys-whonix, otherwise it will start them
-        # again (possibly in further test)
-        if hasattr(self, "app") and "whonix" in self.app.default_netvm.name:
-            for vm in vms:
-                try:
-                    self.loop.run_until_complete(
-                        self.app.default_netvm.run_service_for_stdio(
-                            "whonix.NewStatus+{}_shutdown".format(vm.name)
-                        )
-                    )
-                except:
-                    pass
-
-        locked_vms = set()
-        # first take startup lock
-        for vm in vms:
-            self.loop.run_until_complete(vm.startup_lock.acquire())
-            locked_vms.add(vm)
-
-        # first kill all the domains, to avoid side effects of changing netvm
-        for vm in vms:
-            try:
-                # XXX .is_running() may throw libvirtError if undefined
-                if vm.is_running():
-                    self.loop.run_until_complete(vm.kill())
-            except:  # pylint: disable=bare-except
-                pass
-        # break dependencies
-        for vm in vms:
-            for attr in (
-                "default_dispvm",
-                "netvm",
-                "management_dispvm",
-                "guivm",
-                "audiovm",
-                "relayvm",
-            ):
-                if getattr(vm, attr, None) in vms:
-                    setattr(vm, attr, None)
-        # take app instance from any VM to be removed
-        app = vms[0].app
-        if app.default_dispvm in vms:
-            app.default_dispvm = None
-        if app.default_netvm in vms:
-            app.default_netvm = None
-        if app.management_dispvm in vms:
-            app.management_dispvm = None
-        if app.default_audiovm in vms:
-            app.default_audiovm = None
-        if app.default_guivm in vms:
-            app.default_guivm = None
-        del app
-        # then remove in reverse topological order (wrt template), using naive
-        # algorithm
-        # this heavily depends on lack of template loops, but those are
-        # impossible
-        while vms:
-            vm = vms.pop(0)
-            # make sure that all connected VMs are going to be removed,
-            # otherwise this will loop forever
-            child_vms = list(getattr(vm, "appvms", []))
-            assert all(x in vms for x in child_vms)
-            if child_vms:
-                # if still something use this VM, put it at the end of queue
-                # and try next one
-                vms.append(vm)
-                continue
-            self._remove_vm_qubes(vm)
-
-        # release startup_lock, if anything was waiting at vm.start(),
-        # it will detect the VM is gone
-        for vm in locked_vms:
-            vm.startup_lock.release()
+        self.loop.run_until_complete(
+            remove_vms_async(vms, app=getattr(self, "app", None))
+        )
 
     def remove_test_vms(self, xmlpath=XMLPATH, prefix=VMPREFIX):
         """Aggressively remove any domain that has name in testing namespace.
 
         :param prefix: name prefix of VMs to remove, can be a list of prefixes
         """
+        prefixes = [prefix] if isinstance(prefix, str) else prefix
 
-        if isinstance(prefix, str):
-            prefixes = [prefix]
-        else:
-            prefixes = prefix
-        del prefix
         # first, remove them Qubes-way
         if os.path.exists(xmlpath):
             try:
@@ -1286,19 +1529,7 @@ class SystemTestCase(QubesTestCase):
                     host_app = self.host_app
                 except AttributeError:
                     host_app = qubes.Qubes()
-                self.remove_vms(
-                    [
-                        vm
-                        for vm in app.domains
-                        if any(
-                            vm.name.startswith(prefix) for prefix in prefixes
-                        )
-                        or (
-                            isinstance(vm, qubes.vm.dispvm.DispVM)
-                            and vm.name not in host_app.domains
-                        )
-                    ]
-                )
+                self.remove_vms(find_test_vms(app, host_app, prefixes))
                 if not hasattr(self, "host_app"):
                     host_app.close()
                 del host_app
@@ -1309,28 +1540,7 @@ class SystemTestCase(QubesTestCase):
                 pass
             os.unlink(xmlpath)
 
-        # now remove what was only in libvirt
-        conn = libvirt.open(qubes.config.defaults["libvirt_uri"])
-        for dom in conn.listAllDomains():
-            if any(dom.name().startswith(prefix) for prefix in prefixes):
-                self._remove_vm_libvirt(dom)
-        conn.close()
-
-        # finally remove anything that is left on disk
-        vmnames = set()
-        for dirspec in ("qubes_appvms_dir", "qubes_templates_dir"):
-            dirpath = os.path.join(
-                qubes.config.qubes_base_dir, qubes.config.system_path[dirspec]
-            )
-            if not os.path.exists(dirpath):
-                continue
-            for name in os.listdir(dirpath):
-                if any(name.startswith(prefix) for prefix in prefixes):
-                    vmnames.add(name)
-        for vmname in vmnames:
-            self._remove_vm_disk(vmname)
-        for prefix in prefixes:
-            self._remove_vm_disk_lvm(prefix)
+        remove_test_vm_leftovers(prefixes)
 
     def qrexec_policy(
         self, service, source, destination, allow=True, action=None
@@ -1345,7 +1555,7 @@ class SystemTestCase(QubesTestCase):
         :return:
         """
 
-        return _QrexecPolicyContext(
+        return qrexec_policy(
             service, source, destination, allow=allow, action=action
         )
 
@@ -1591,110 +1801,13 @@ class SystemTestCase(QubesTestCase):
             subprocess.check_call(["sudo", "losetup", "-d", loopdev])
 
     def create_bootable_iso(self):
-        """Create simple bootable ISO image.
+        """Create simple bootable ISO image and return its path. The caller
+        removes it.
+
         Type 'halt' to it to terminate that VM.
         """
-        output_fd, output_path = tempfile.mkstemp(".iso")
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            f = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.mkdir("os", mode=0o755, dir_fd=f)
-                os.mkdir("iso", mode=0o755, dir_fd=f)
-                os.mkdir("os/images", mode=0o755, dir_fd=f)
-                os.mkdir("os/EFI", mode=0o755, dir_fd=f)
-                os.mkdir("os/EFI/BOOT", mode=0o755, dir_fd=f)
-                with open(
-                    f"/proc/self/fd/{f}/os/images/boot_hybrid.img", "wb"
-                ) as v:
-                    subprocess.check_call(
-                        [
-                            "grub2-mkimage",
-                            "-O",
-                            "i386-pc-eltorito",
-                            "-d",
-                            "/usr/lib/grub/i386-pc",
-                            "-p",
-                            "/boot/grub2",
-                            "iso9660",
-                            "biosdisk",
-                            "halt",
-                        ],
-                        stdout=v,
-                    )
-                with open(
-                    f"/proc/self/fd/{f}/os/EFI/BOOT/BOOTX64.EFI", "wb"
-                ) as v:
-                    subprocess.check_call(
-                        [
-                            "grub2-mkimage",
-                            "-O",
-                            "x86_64-efi",
-                            "-d",
-                            "/usr/lib/grub/x86_64-efi",
-                            "-p",
-                            "/boot/grub2",
-                            "iso9660",
-                            "disk",
-                            "halt",
-                        ],
-                        stdout=v,
-                    )
-                graft_path = ".=" + os.path.join(tmp_dir, "os").replace(
-                    "\\", "\\\\"
-                ).replace("=", "\\=")
-                efiboot_img = os.path.join(tmp_dir, "os/images/efiboot.img")
-                subprocess.check_call(
-                    [
-                        "sudo",
-                        "mkefiboot",
-                        "--label=ANACONDA",
-                        os.path.join(tmp_dir, "os/EFI/BOOT"),
-                        efiboot_img,
-                    ]
-                )
-                subprocess.check_call(["sudo", "chmod", "-R", "go+rX", tmp_dir])
-                subprocess.check_call(
-                    [
-                        "xorrisofs",
-                        "-o",
-                        output_path,
-                        "--grub2-mbr",
-                        "os/images/boot_hybrid.img",
-                        "--mbr-force-bootable",
-                        "--gpt-iso-bootable",
-                        "-partition_offset",
-                        "16",
-                        "-append_partition",
-                        "2",
-                        "0xef",
-                        efiboot_img,
-                        "-iso_mbr_part_type",
-                        "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
-                        "-appended_part_as_gpt",
-                        "-c",
-                        "boot.cat",
-                        "--boot-catalog-hide",
-                        "-eltorito-boot",
-                        "images/boot_hybrid.img",
-                        "-no-emul-boot",
-                        "-boot-load-size",
-                        "4",
-                        "-boot-info-table",
-                        "--grub2-boot-info",
-                        "-eltorito-alt-boot",
-                        "-e",
-                        "--interval:appended_partition_2:all::",
-                        "-no-emul-boot",
-                        "-graft-points",
-                        graft_path,
-                        "boot/grub2/i386-pc=/usr/lib/grub/i386-pc",
-                        "boot/grub2/x86_64-efi=/usr/lib/grub/x86_64-efi",
-                    ],
-                    cwd=tmp_dir,
-                )
-                self.addCleanup(os.unlink, output_path)
-            finally:
-                os.close(f)
+        output_path = create_bootable_iso()
+        self.addCleanup(os.unlink, output_path)
         return output_path
 
     def create_local_file(self, filename, content, mode="w"):
@@ -1704,13 +1817,7 @@ class SystemTestCase(QubesTestCase):
 
     def create_remote_file(self, vm, filename, content, mode=0o755):
         self.loop.run_until_complete(
-            vm.run_for_stdio(
-                "cat > {0}; chmod {1:o} {0}".format(
-                    shlex.quote(filename), mode
-                ),
-                user="root",
-                input=content.encode("utf-8"),
-            )
+            create_remote_file(vm, filename, content, mode)
         )
 
     async def wait_for_session(self, vm):
@@ -1772,7 +1879,18 @@ def list_templates():
     if _templates is None:
         if "QUBES_TEST_TEMPLATES" in os.environ:
             _templates = os.environ["QUBES_TEST_TEMPLATES"].split()
+    if _templates is None and not in_dom0:
+        # no qubes.xml outside dom0
+        _templates = ()
     if _templates is None:
+        # qubes.Qubes() loads the admin extension, which needs a current event
+        # loop, and Python 3.14 no longer creates one
+        loop = None
+        try:
+            asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
         try:
             app = qubes.Qubes()
             _templates = tuple(
@@ -1785,6 +1903,10 @@ def list_templates():
             del app
         except OSError:
             _templates = ()
+        finally:
+            if loop is not None:
+                asyncio.set_event_loop(None)
+                loop.close()
     return _templates
 
 
@@ -1930,7 +2052,6 @@ def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
         "qubes.tests.integ.basic",
         "qubes.tests.integ.storage",
         "qubes.tests.integ.grub",
-        "qubes.tests.integ.devices_block",
         "qubes.tests.integ.devices_pci",
         "qubes.tests.integ.qrexec",
         "qubes.tests.integ.dispvm_perf",

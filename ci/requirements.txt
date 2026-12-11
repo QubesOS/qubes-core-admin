@@ -5,6 +5,8 @@ docutils
 jinja2
 lxml
 pylint
+pytest>=9
+pytest-asyncio>=1.3
 sphinx
 PyYAML
 pyinotify
