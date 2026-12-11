@@ -54,6 +54,7 @@ import qubes.storage
 import qubes.storage.reflink
 import qubes.vm
 import qubes.vm.adminvm
+import qubes.vm.mix.net
 import qubes.vm.qubesvm
 import qubes.vm.templatevm
 
@@ -905,14 +906,29 @@ class VMCollection:
     # whole process of creating and adding should be synchronised
     def get_new_unused_qid(self):
         used_ids = set(self.qids())
+        # if possible, not one whose automatic address is already set
+        # explicitly on another qube
+        static = qubes.vm.mix.net.static_addresses(self)
+        first_unused = None
         for i in range(1, qubes.config.max_qid):
-            if i not in used_ids:
+            if i in used_ids:
+                continue
+            if not static & qubes.vm.mix.net.automatic_addresses(i):
                 return i
+            if first_unused is None:
+                first_unused = i
+        if first_unused is not None:
+            return first_unused
         raise LookupError("Cannot find unused qid!")
 
     def get_new_unused_dispid(self):
+        static = qubes.vm.mix.net.static_addresses(self)
         for _ in range(int(qubes.config.max_dispid**0.5)):
             dispid = random.SystemRandom().randrange(qubes.config.max_dispid)
+            if static & qubes.vm.mix.net.automatic_addresses(
+                dispid, disposable=True
+            ):
+                continue
             if not any(getattr(vm, "dispid", None) == dispid for vm in self):
                 if dispid in self._recent_dispids:
                     delta_secs = (
@@ -995,6 +1011,7 @@ def _setter_default_netvm(app, prop, value):
     if value is None:
         return value
     # forbid setting to a value that would result in netvm loop
+    moving = []
     for vm in app.domains:
         if not hasattr(vm, "netvm"):
             continue
@@ -1004,6 +1021,15 @@ def _setter_default_netvm(app, prop, value):
             raise qubes.exc.QubesPropertyValueError(
                 app, prop, value, "Network loop on '{!s}'".format(vm)
             )
+        # a TemplateVM does not use default_netvm
+        if (
+            vm.netvm is not value
+            and not isinstance(vm, qubes.vm.templatevm.TemplateVM)
+            and qubes.vm.mix.net.is_vm_active(vm)
+        ):
+            moving.append(vm)
+    # nor two running qubes with the same address on the new NetVM
+    qubes.vm.mix.net.check_default_netvm_ip_conflict(value, moving)
     return value
 
 
