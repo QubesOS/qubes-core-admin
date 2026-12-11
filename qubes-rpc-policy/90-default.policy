@@ -21,6 +21,13 @@ policy.RegisterArgument *           @anyvm          dom0        deny
 # Example of policy: qubes.ConnectTCP +22 mytcp-client @default allow target=mytcp-server
 qubes.ConnectTCP        *           @anyvm          @anyvm      deny
 
+# WARNING: Like qubes.ConnectTCP, qubes.ConnectUDP exposes a port on the
+# target's loopback interface. Allow only the needed source, target and port in
+# an earlier policy file.
+# Example of policy: qubes.ConnectUDP +53 work @default allow target=resolver
+qubes.ConnectUDP        *           @anyvm          @anyvm      deny
+qubes.ConnectUDP        *           @anyvm          dom0        deny
+
 # VM advertise its supported features
 qubes.FeaturesRequest   *           @anyvm	        dom0	    allow
 
