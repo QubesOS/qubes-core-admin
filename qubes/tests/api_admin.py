@@ -2000,6 +2000,37 @@ netvm default=True type=vm \n"""
             )
         self.assertFalse(self.app.save.called)
 
+    def test_313_feature_checkwithtemplate_options(self):
+        self.template.features["test-feature"] = "deferred-val"
+        alt_tpl = self.app.add_new_vm(
+            "TemplateVM", label="black", name="alt-template"
+        )
+        alt_tpl.features["test-feature"] = "active-val"
+        self.vm.active_template = alt_tpl
+        for method in (
+            b"admin.vm.feature.CheckWithTemplate",
+            b"admin.vm.feature.CheckWithTemplateAndAdminVM",
+        ):
+            self.assertEqual(
+                self.call_mgmt_func(method, b"test-vm1", b"test-feature"),
+                "active-val",
+            )
+            self.assertEqual(
+                self.call_mgmt_func(
+                    method, b"test-vm1", b"test-feature+deferred"
+                ),
+                "deferred-val",
+            )
+            for bad_arg in (
+                b"test-feature+unknown",
+                b"test-feature+",
+                b"test-feature+deferred+extra",
+                b"+deferred",
+            ):
+                with self.assertRaises(qubes.exc.ProtocolError):
+                    self.call_mgmt_func(method, b"test-vm1", bad_arg)
+        self.assertFalse(self.app.save.called)
+
     def test_315_feature_checkwithnetvm(self):
         self.vm.features["test-feature"] = "some-value"
         value = self.call_mgmt_func(
