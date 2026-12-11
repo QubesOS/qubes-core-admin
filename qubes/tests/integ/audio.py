@@ -27,13 +27,60 @@ import tempfile
 import time
 import unittest
 from distutils import spawn
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 import qubes.exc
 import qubes.vm
 import qubes.devices
-from qubes.tests.integ.vm_qrexec_gui import TC_00_AppVMMixin, in_qemu
+import qubes.vm.appvm
+
+in_qemu = os.path.exists("/sys/firmware/qemu_fw_cfg")
+
+
+if TYPE_CHECKING:
+    import qubes.tests
+
+    _AppVMBase = qubes.tests.SystemTestCase
+else:
+    _AppVMBase = object
+
+
+class TC_00_AppVMMixin(_AppVMBase):  # pylint: disable=too-few-public-methods
+    """Two test qubes of the template under test"""
+
+    template: str
+
+    def setUp(self) -> None:
+        """Create two test qubes of the template under test.
+
+        Whonix Gateway ones provide network so that the template does not fill
+        the screen with errors that break other tests.
+        """
+        super().setUp()
+        self.init_default_template(self.template)
+        self.testvm1 = self.app.add_new_vm(
+            qubes.vm.appvm.AppVM,
+            label="red",
+            name=self.make_vm_name("vm1"),
+            template=self.app.domains[self.template],
+        )
+        self.loop.run_until_complete(self.testvm1.create_on_disk())
+        self.testvm2 = self.app.add_new_vm(
+            qubes.vm.appvm.AppVM,
+            label="red",
+            name=self.make_vm_name("vm2"),
+            template=self.app.domains[self.template],
+        )
+        self.loop.run_until_complete(self.testvm2.create_on_disk())
+        if self.template.startswith("whonix-g"):
+            # Whonix Gateway loudly complains if the VM doesn't provide network,
+            # which spams the screen with error messages that interfere with
+            # other tests
+            self.testvm1.provides_network = True
+            self.testvm2.provides_network = True
+        self.app.save()
 
 
 @qubes.tests.skipIfTemplate("whonix-g", "guix-minimal")

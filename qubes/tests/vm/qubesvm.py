@@ -24,11 +24,14 @@ import base64
 import os
 import subprocess
 import tempfile
+import threading
 
 import unittest
 import uuid
 from uuid import UUID
 import datetime
+from collections.abc import Awaitable, Callable
+from typing import NoReturn
 
 import lxml.etree
 import unittest.mock
@@ -44,6 +47,7 @@ import qubes.vm.qubesvm
 
 import qubes.tests
 import qubes.tests.vm
+from qubes.qmemman.client import QMemmanClient
 
 # prefer location in git checkout
 tests_sysfs_path = os.path.dirname(__file__) + "/../../../tests-data/sysfs/sys"
@@ -3619,3 +3623,115 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
     def test_850_lifecycle_change(self):
         """Simulate libvirt lifecycle changes with events."""
         self.loop.run_until_complete(self._test_850_lifecycle_change())
+
+    @staticmethod
+    def _mock_vm_for_start(
+        request_mem: Callable[[int | None], QMemmanClient | None],
+        storage_start: Callable[[], Awaitable[None]],
+    ) -> unittest.mock.Mock:
+        """A mock qube with just what QubesVM.start() needs"""
+        vm = unittest.mock.Mock(
+            startup_lock=asyncio.Lock(),
+            devices={},
+            features={},
+            netvm=None,
+            request_mem=request_mem,
+        )
+        vm.app.domains = [vm]
+        vm.get_power_state.return_value = "Halted"
+        vm._ensure_shutdown_handled = unittest.mock.AsyncMock()
+        vm.fire_event_async = unittest.mock.AsyncMock()
+        vm.storage.verify = unittest.mock.AsyncMock()
+        vm.storage.start = storage_start
+        return vm
+
+    def _cancel_start_in_request_mem(
+        self,
+        request_result: Callable[[], QMemmanClient | None],
+    ) -> None:
+        """Cancel a start while request_mem() runs, then let it end with
+        request_result()"""
+        started = threading.Event()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def request_mem(
+            _mem_required: int | None,
+        ) -> QMemmanClient | None:
+            started.set()
+            gate.wait(5)
+            return request_result()
+
+        vm = self._mock_vm_for_start(request_mem, unittest.mock.AsyncMock())
+        callback_done = asyncio.Event()
+        close_client = qubes.vm.qubesvm._close_qmemman_client
+
+        def close_and_signal(
+            future: asyncio.Future[QMemmanClient | None],
+        ) -> None:
+            try:
+                close_client(future)
+            finally:
+                callback_done.set()
+
+        loop_errors: list[dict[str, object]] = []
+        self.loop.set_exception_handler(
+            lambda _loop, context: loop_errors.append(context)
+        )
+        self.addCleanup(self.loop.set_exception_handler, None)
+
+        async def cancel_start() -> None:
+            task = asyncio.create_task(qubes.vm.qubesvm.QubesVM.start(vm))
+            self.assertTrue(await asyncio.to_thread(started.wait, 5))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            gate.set()
+            await asyncio.wait_for(callback_done.wait(), 5)
+
+        with unittest.mock.patch.object(
+            qubes.vm.qubesvm, "_close_qmemman_client", close_and_signal
+        ):
+            self.loop.run_until_complete(cancel_start())
+        self.assertEqual(loop_errors, [])
+
+    def test_860_start_cancelled_in_request_mem(self) -> None:
+        """Cancelling a start during the memory request closes the client"""
+        client = unittest.mock.Mock()
+        self._cancel_start_in_request_mem(lambda: client)
+        client.close.assert_called_once_with()
+
+    def test_861_start_cancelled_in_storage_start(self) -> None:
+        """Cancelling a start after the memory request closes the client"""
+        client = unittest.mock.Mock()
+        storage_started = asyncio.Event()
+
+        async def storage_start() -> None:
+            storage_started.set()
+            await asyncio.Event().wait()
+
+        vm = self._mock_vm_for_start(
+            unittest.mock.Mock(return_value=client), storage_start
+        )
+
+        async def cancel_start() -> None:
+            task = asyncio.create_task(qubes.vm.qubesvm.QubesVM.start(vm))
+            await storage_started.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.loop.run_until_complete(cancel_start())
+        client.close.assert_called_once_with()
+
+    def test_862_start_cancelled_in_request_mem_no_qmemman(self) -> None:
+        """A cancelled memory request without qmemman logs no error"""
+        self._cancel_start_in_request_mem(lambda: None)
+
+    def test_863_start_cancelled_in_failed_request_mem(self) -> None:
+        """A cancelled memory request that fails logs no error"""
+
+        def fail() -> NoReturn:
+            raise qubes.exc.QubesMemoryError(None, "not enough memory")
+
+        self._cancel_start_in_request_mem(fail)

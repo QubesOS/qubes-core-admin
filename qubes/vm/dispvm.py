@@ -756,10 +756,9 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         if self.preload_requested:
             return
         break_task = asyncio.create_task(self.preload_requested_event.wait())
-        qmemman_client = qubes.qmemman.client.QMemmanClient()
         qmemman_task = asyncio.create_task(
             asyncio.to_thread(
-                qmemman_client.set_mem,
+                qubes.qmemman.client.QMemmanClient().set_mem,
                 {self.xid: 0},
             )
         )
@@ -791,8 +790,6 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
             )
             raise
         finally:
-            if qmemman_client.sock:
-                qmemman_client.close()
             if not result or cancelled:
                 self.log.warning("Failed to set memory")
             if self.preload_requested:

@@ -24,14 +24,18 @@ import unittest
 from unittest import mock
 
 import asyncio
+import socket
+import threading
 
 import qubes.events
+import qubes.qmemman.client
 import qubes.vm.dispvm
 import qubes.vm.appvm
 import qubes.vm.templatevm
 import qubes.tests
 import qubes.tests.vm
 import qubes.tests.vm.appvm
+from qubes.qmemman.client import QMemmanClient
 
 
 class TestApp(qubes.tests.vm.TestApp):
@@ -1023,3 +1027,69 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
         self.appvm_alt.template_for_dispvms = True
         dispvm.default_dispvm = self.appvm_alt
         dispvm.management_dispvm = self.appvm_alt
+
+    def test_040_pre_paused_cancel_closes_qmemman(self) -> None:
+        """A socket opened after a cancelled pre-pause request is closed"""
+        started = threading.Event()
+        gate = threading.Event()
+        clients: list[QMemmanClient] = []
+
+        def close_sockets() -> None:
+            for client in clients:
+                assert client.sock is not None
+                client.sock.close()
+
+        self.addCleanup(close_sockets)
+        self.addCleanup(gate.set)
+
+        def fake_send(  # pylint: disable=unused-argument
+            client: QMemmanClient, data: str
+        ) -> bool:
+            started.set()
+            gate.wait(5)
+            client.sock = socket.socket(socket.AF_UNIX)
+            clients.append(client)
+            return True
+
+        vm = mock.Mock(
+            is_preload=True,
+            maxmem=4000,
+            preload_requested=False,
+            preload_requested_event=asyncio.Event(),
+            xid=1,
+        )
+        vm.name = "test-dispvm"
+
+        async def request_during_pause() -> None:
+            task = asyncio.create_task(
+                qubes.vm.dispvm.DispVM.on_domain_pre_paused(
+                    vm, "domain-pre-paused"
+                )
+            )
+            await asyncio.to_thread(started.wait, 5)
+            vm.preload_requested = True
+            vm.preload_requested_event.set()
+            with self.assertRaises(qubes.exc.QubesVMCancelledPauseError):
+                await task
+            gate.set()
+            for _ in range(200):
+                if (
+                    clients
+                    and clients[0].sock is not None
+                    and clients[0].sock.fileno() == -1
+                ):
+                    break
+                await asyncio.sleep(0.01)
+
+        with mock.patch.object(
+            qubes.qmemman.client.QMemmanClient,
+            "_send",
+            autospec=True,
+            side_effect=fake_send,
+        ):
+            self.loop.run_until_complete(request_during_pause())
+        self.assertEqual(len(clients), 1)
+        assert clients[0].sock is not None
+        self.assertEqual(
+            clients[0].sock.fileno(), -1, "qmemman socket left open"
+        )

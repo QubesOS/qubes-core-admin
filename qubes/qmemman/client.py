@@ -42,7 +42,11 @@ class QMemmanClient:
         dom_memset_str = " ".join(
             "{}:{}".format(key, value) for key, value in dom_memset.items()
         )
-        return self._send("{}\n".format(dom_memset_str))
+        try:
+            return self._send("{}\n".format(dom_memset_str))
+        finally:
+            if self.sock:
+                self.close()
 
     def close(self) -> None:
         assert isinstance(self.sock, socket.socket)
