@@ -910,7 +910,7 @@ class VMCollection:
         self._dict[value.qid] = value
         if _enable_events:
             if isinstance(value, qubes.vm.qubesvm.QubesVM):
-                value.update_libvirt_domain()
+                value.libvirt_define()
             value.events_enabled = True
             self.app.fire_event("domain-add", vm=value)
 
@@ -1612,7 +1612,7 @@ class Qubes(qubes.PropertyHolder):
 
         for vm in self.domains:
             if isinstance(vm, qubes.vm.qubesvm.QubesVM):
-                vm.update_libvirt_domain()
+                vm.libvirt_define()
             vm.events_enabled = True
             vm.fire_event("domain-load")
 
