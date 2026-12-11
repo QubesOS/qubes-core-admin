@@ -61,6 +61,15 @@ PRELOAD_OUTDATED_IGNORED_PROPERTIES = [
     "xid",
 ]
 
+# Tags that qubesd manages itself, from properties or on creation.
+PRELOAD_OUTDATED_IGNORED_TAG_PREFIXES = (
+    "audiovm-",
+    "created-by-",
+    "disp-created-by-",
+    "guivm-",
+    "relayvm-",
+)
+
 
 def _setter_template(self, prop, value):
     if not getattr(value, "template_for_dispvms", False):
@@ -592,6 +601,17 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
             if vol.is_outdated():
                 differed["volumes_outdated"] = [vol_name]
                 return differed
+
+        if self.firewall != appvm.firewall:
+            differed["firewall"] = ["rules"]
+
+        differed_tags = sorted(
+            tag
+            for tag in set(self.tags) ^ set(appvm.tags)
+            if not tag.startswith(PRELOAD_OUTDATED_IGNORED_TAG_PREFIXES)
+        )
+        if differed_tags:
+            differed["tags"] = differed_tags
 
         appvm_props = appvm.property_dict()
         props = self.property_dict()

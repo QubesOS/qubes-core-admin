@@ -178,6 +178,28 @@ class DVMTemplateMixin(qubes.events.Emitter):
         if name not in qubes.vm.dispvm.PRELOAD_OUTDATED_IGNORED_PROPERTIES:
             self.refresh_outdated_preload(delay=30)
 
+    @qubes.events.handler("firewall-changed")
+    def on_dvmtemplate_firewall_changed(self, _event, **_kwargs) -> None:
+        """
+        Refresh preloaded disposables if firewall rules changed.
+        """
+        if not getattr(self, "template_for_dispvms"):
+            return
+        self.refresh_outdated_preload(delay=30)
+
+    @qubes.events.handler("domain-tag-add:*", "domain-tag-delete:*")
+    def on_dvmtemplate_tag_changed(self, _event, tag, **_kwargs) -> None:
+        """
+        Refresh preloaded disposables if a tag changed.
+        """
+        if not getattr(self, "template_for_dispvms"):
+            return
+        if tag.startswith(
+            qubes.vm.dispvm.PRELOAD_OUTDATED_IGNORED_TAG_PREFIXES
+        ):
+            return
+        self.refresh_outdated_preload(delay=30)
+
     @qubes.events.handler("domain-feature-pre-set:preload-dispvm-delay")
     def on_feature_pre_set_preload_dispvm_delay(
         self, event, feature, value, oldvalue=None

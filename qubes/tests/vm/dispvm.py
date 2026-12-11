@@ -997,6 +997,31 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
                 sorted(dispvm.is_preload_outdated()["properties"]),
                 sorted(["netvm", "dns", "visible_netmask"]),
             )
+            del self.appvm.netvm
+
+            self.assertFalse(dispvm.is_preload_outdated())
+            self.appvm.firewall.rules = []
+            self.assertEqual(
+                dispvm.is_preload_outdated(), {"firewall": ["rules"]}
+            )
+            dispvm.firewall.clone(self.appvm.firewall)
+            self.assertFalse(dispvm.is_preload_outdated())
+
+            self.appvm.tags.add("allow-net")
+            self.assertEqual(
+                dispvm.is_preload_outdated(), {"tags": ["allow-net"]}
+            )
+            dispvm.tags.add("allow-net")
+            self.assertFalse(dispvm.is_preload_outdated())
+            self.appvm.tags.remove("allow-net")
+            self.assertEqual(
+                dispvm.is_preload_outdated(), {"tags": ["allow-net"]}
+            )
+            dispvm.tags.remove("allow-net")
+            dispvm.tags.add("audiovm-dom0")
+            dispvm.tags.add("created-by-dom0")
+            dispvm.tags.add("disp-created-by-dom0")
+            self.assertFalse(dispvm.is_preload_outdated())
 
     def test_030_set_disposable_template(self):
         self.appvm.template_for_dispvms = True

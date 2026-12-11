@@ -616,3 +616,24 @@ class TC_00_DVMTemplateMixin(
         self.assertEqual(mock_remove.call_args.args[0], ["preload"])
         preload.cleanup.assert_awaited_once()
         other.cleanup.assert_not_called()
+
+    def test_061_refresh_outdated_preload_firewall_tags(self):
+        other = self.app.add_new_vm(
+            qubes.vm.appvm.AppVM,
+            name="test-vm-other",
+            template=self.template,
+            label="red",
+        )
+        for qube, expected in ((self.appvm, 1), (other, 0)):
+            with (
+                self.subTest(qube=qube.name),
+                mock.patch.object(qube, "refresh_outdated_preload") as refresh,
+            ):
+                qube.fire_event("firewall-changed")
+                qube.tags.add("allow-net")
+                qube.tags.remove("allow-net")
+                qube.tags.add("created-by-dom0")
+                qube.tags.add("guivm-dom0")
+                self.assertEqual(
+                    refresh.mock_calls, [mock.call(delay=30)] * 3 * expected
+                )
