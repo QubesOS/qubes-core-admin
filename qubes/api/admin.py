@@ -1426,10 +1426,12 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         active = True
         if "+" in self.arg:
             untrusted_feature, untrusted_options = self.arg.split("+", 1)
-            if untrusted_options == "deferred":
-                active = False
+            if untrusted_options != "deferred":
+                raise qubes.exc.ProtocolError("Invalid feature option")
+            active = False
         else:
             untrusted_feature = self.arg
+        _validate_feature_name(untrusted_feature)
         return untrusted_feature, active
 
     @qubes.api.method(
