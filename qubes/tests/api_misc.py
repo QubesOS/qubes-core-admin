@@ -250,6 +250,28 @@ class TC_00_API_Misc(qubes.tests.QubesTestCase):
             ],
         )
 
+    def test_017_notify_tools_non_ascii(self):
+        qdb_entries = {
+            "/qubes-tools/version": b"1",
+            "/qubes-tools/qrexec": b"1",
+            "/qubes-tools/gui": b"\xfe\x01",
+            "/qubes-tools/os": b"Linux",
+            "/qubes-tools/default-user": b"user",
+        }
+        self.configure_qdb(qdb_entries)
+        with self.assertRaisesRegex(
+            qubes.exc.ProtocolError, "non-ASCII characters"
+        ):
+            self.call_mgmt_func(b"qubes.NotifyTools")
+        self.assertEqual(self.app.mock_calls, [])
+        self.assertEqual(
+            self.src.mock_calls,
+            [
+                mock.call.untrusted_qdb.read("/qubes-tools/qrexec"),
+                mock.call.untrusted_qdb.read("/qubes-tools/gui"),
+            ],
+        )
+
     def notify_update(self, new_updates: bool, timestamp: int = 2038):
         payload = b"1\n" if new_updates else b"0\n"
         with DatetimeMock(year=timestamp) as mock_date:

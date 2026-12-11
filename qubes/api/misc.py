@@ -103,9 +103,14 @@ class QubesMiscAPI(qubes.api.AbstractQubesAPI):
                 "/qubes-tools/" + feature
             )
             if untrusted_value:
-                untrusted_value = untrusted_value.decode(
-                    "ascii", errors="strict"
-                )
+                try:
+                    untrusted_value = untrusted_value.decode(
+                        "ascii", errors="strict"
+                    )
+                except UnicodeDecodeError:
+                    raise qubes.exc.ProtocolError(
+                        "Tools value contains non-ASCII characters"
+                    )
                 self.enforce(
                     all((c in safe_set) for c in untrusted_value),
                     reason="Value outside safe set: " + safe_set,
