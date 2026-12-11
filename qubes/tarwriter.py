@@ -93,6 +93,7 @@ def get_sparse_map(input_file):
     :return: iterable of (offset, size)
     """
     zero_block = bytearray(tarfile.BLOCKSIZE)
+    zero_buf = bytes(BUF_SIZE)
     buf = bytearray(BUF_SIZE)
     in_data_block = False
     data_block_start = 0
@@ -101,6 +102,14 @@ def get_sparse_map(input_file):
         buf_len = input_file.readinto(buf)
         if not buf_len:
             break
+        if buf_len == BUF_SIZE and buf == zero_buf:
+            # a whole zero buffer, common in volumes: one comparison instead
+            # of one per block
+            if in_data_block:
+                in_data_block = False
+                yield (data_block_start, buf_start_offset - data_block_start)
+            buf_start_offset += buf_len
+            continue
         for offset in range(0, buf_len, tarfile.BLOCKSIZE):
             if buf[offset : offset + tarfile.BLOCKSIZE] == zero_block:
                 if in_data_block:
