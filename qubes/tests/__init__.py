@@ -1854,6 +1854,7 @@ def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
         "qubes.tests.storage_kernels",
         "qubes.tests.storage_zfs",
         "qubes.tests.ext",
+        "qubes.tests.ext_sriov",
         "qubes.tests.vm.qubesvm",
         "qubes.tests.vm.mix.net",
         "qubes.tests.vm.mix.dvmtemplate",

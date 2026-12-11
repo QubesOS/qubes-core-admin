@@ -21,6 +21,8 @@ import sys
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 
+import asyncio
+
 import qubes.devices
 import qubes.exc
 from qubes.device_protocol import (
@@ -355,6 +357,26 @@ class TC_00_DeviceCollection(qubes.tests.QubesTestCase):
         self.loop.run_until_complete(self.collection.unassign(self.assignment))
         self.assertEventFired(self.emitter, "device-assign:testclass")
         self.assertEventFired(self.emitter, "device-unassign:testclass")
+
+    def test_038_assign_visible_before_first_suspension(self):
+        # Code which checks the assigned devices and then calls assign(),
+        # without awaiting in between, relies on this, for example
+        # qubes.ext.sriov: two callers must not choose the same device.
+        gate = asyncio.Event()
+
+        async def fire_event_async(event, **kwargs):
+            # pylint: disable=unused-argument
+            await gate.wait()
+
+        self.emitter.fire_event_async = fire_event_async
+        task = self.loop.create_task(self.collection.assign(self.assignment))
+        self.loop.run_until_complete(asyncio.sleep(0))
+        self.assertFalse(task.done())
+        self.assertEqual(
+            list(self.collection.get_assigned_devices()), [self.assignment]
+        )
+        gate.set()
+        self.loop.run_until_complete(task)
 
     def test_040_detach_required(self):
         self.loop.run_until_complete(self.collection.assign(self.assignment))
