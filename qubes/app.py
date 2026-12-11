@@ -1600,7 +1600,7 @@ class Qubes(qubes.PropertyHolder):
             vm.events_enabled = True
             vm.fire_event("domain-load")
             if isinstance(vm, qubes.vm.qubesvm.QubesVM):
-                vm.update_libvirt_domain()
+                vm.libvirt_define()
 
         # get a file timestamp (before closing it - still holding the lock!),
         # to detect whether anyone else has modified it in the meantime
