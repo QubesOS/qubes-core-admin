@@ -10,7 +10,8 @@ retcode=
 install_rpm_deps(){
     local applications
     applications=(lvm2 python3-docutils python3-pyyaml python3-jinja2
-        python3-lxml btrfs-progs vim-common python3-coverage python3-inotify cryptsetup)
+        python3-lxml btrfs-progs vim-common python3-coverage python3-inotify cryptsetup
+        python3-pytest)
 
     if test -f /etc/qubes-release; then
         sudo qubes-dom0-update "${applications[@]}" || :
@@ -25,7 +26,7 @@ install_apt_deps(){
     local applications
     applications=(lvm2 python3-docutils python3-yaml python3-jinja2
         python3-lxml btrfs-progs python3-coverage python3-inotify
-        python3-libvirt cryptsetup)
+        python3-libvirt cryptsetup python3-pytest)
     sudo apt --no-install-recommends -- install "${applications[@]}" ||
     : # we don’t actually care if this succeeds
 }
@@ -67,7 +68,7 @@ setup_egg(){
 }
 
 run_tests(){
-    "${PYTHON}" -m coverage run --rcfile=ci/coveragerc -m qubes.tests.run "$@"
+    "${PYTHON}" -m coverage run --rcfile=ci/coveragerc -m pytest "$@"
 }
 
 setup_env(){
