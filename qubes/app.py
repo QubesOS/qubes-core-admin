@@ -1992,6 +1992,8 @@ class Qubes(qubes.PropertyHolder):
     @qubes.events.handler("domain-delete")
     def on_domain_deleted(self, event, vm):
         # pylint: disable=unused-argument
+        if getattr(vm, "_firewall", None) is not None:
+            vm.firewall.close()
         for propname in (
             "default_guivm",
             "default_netvm",
