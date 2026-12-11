@@ -447,6 +447,27 @@ class TC_00_Block(qubes.tests.QubesTestCase):
             ],
         )
 
+    def test_013_device_get_plus_in_interface_num(self):
+        vm = TestVM(
+            {
+                "/qubes-block-devices/sda": b"",
+                "/qubes-block-devices/sda/desc": b"Test_ (device)",
+                "/qubes-block-devices/sda/size": b"1024000",
+                "/qubes-block-devices/sda/mode": b"w",
+                "/qubes-block-devices/sda/parent": b"1-1.1:+1.0+",
+            }
+        )
+        parent = DeviceInfo(
+            Port(vm, "1-1.1", devclass="usb"), device_id="0000:0000::?******"
+        )
+        vm.devices["usb"] = TestDeviceCollection(backend_vm=vm, devclass="usb")
+        vm.devices["usb"]._exposed.append(parent)
+        vm.is_running = lambda: True
+
+        device_info = self.ext.device_get(vm, "sda")
+        self.assertEqual(device_info.parent_device, parent)
+        self.assertEqual(device_info.device_id, "0000:0000::?******:_1.0_")
+
     def test_020_find_unused_frontend(self):
         vm = TestVM({}, domain_xml=domain_xml_template.format(""))
         frontend = self.ext.find_unused_frontend(vm)

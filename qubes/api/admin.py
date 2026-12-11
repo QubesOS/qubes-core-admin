@@ -2049,7 +2049,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     )
     async def vm_device_assign(self, endpoint, untrusted_payload):
         devclass = endpoint
-        dev = self.load_device_info(devclass)
+        dev = self.load_device_info(devclass, check_qarg=True)
 
         assignment = qubes.device_protocol.DeviceAssignment.deserialize(
             untrusted_payload, expected_device=dev
@@ -2067,7 +2067,18 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         await self.dest.devices[devclass].assign(assignment)
         self.app.save()
 
-    def load_device_info(self, devclass) -> VirtualDevice:
+    def load_device_info(
+        self, devclass, check_qarg: bool = False
+    ) -> VirtualDevice:
+        """
+        Load the device the argument refers to.
+
+        With `check_qarg`, raise an error if the argument refers to
+        the device, but its device_id did not survive the (lossy) encoding
+        in the argument. Needed where device_id from the argument is compared
+        with the one from the payload, otherwise the identity is irrelevant
+        (e.g. Detach matches only the port).
+        """
         # qrexec already verified that no strange characters are in self.arg
         _dev = VirtualDevice.from_qarg(self.arg, devclass, self.app.domains)
         if _dev.port_id == "*" or _dev.device_id == "*":
@@ -2080,6 +2091,11 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
             if isinstance(dev, UnknownDevice):
                 return _dev
             if _dev.device_id not in ("*", dev.device_id):
+                if check_qarg and VirtualDevice.encode_device_id_for_qarg(
+                    dev.device_id
+                ) == VirtualDevice.encode_device_id_for_qarg(_dev.device_id):
+                    # device_id did not survive the (lossy) encoding
+                    dev.check_device_id_for_qarg()
                 return _dev
             return dev
         except KeyError:
@@ -2129,7 +2145,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     )
     async def vm_device_attach(self, endpoint, untrusted_payload):
         devclass = endpoint
-        dev = self.load_device_info(devclass)
+        dev = self.load_device_info(devclass, check_qarg=True)
         assignment = DeviceAssignment.deserialize(
             untrusted_payload, expected_device=dev
         )
