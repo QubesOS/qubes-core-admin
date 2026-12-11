@@ -188,6 +188,7 @@ class VirConnectWrapper:
                 code = exc.get_error_code()
                 if code == libvirt.VIR_ERR_NO_DOMAIN:
                     domain.log.info("Discarding absent domain")
+                    domain.close()
                     self._domains.discard(domain)
                     continue
                 domain.log.exception(
@@ -1620,6 +1621,8 @@ class Qubes(qubes.PropertyHolder):
         for vm in self.domains:
             vm.events_enabled = True
             vm.fire_event("domain-load")
+            if isinstance(vm, qubes.vm.qubesvm.QubesVM):
+                vm.update_libvirt_domain()
 
         # get a file timestamp (before closing it - still holding the lock!),
         # to detect whether anyone else has modified it in the meantime

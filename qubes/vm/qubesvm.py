@@ -1637,7 +1637,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                     "domain-pre-spawn", pre_event=True, start_guid=start_guid
                 )
 
-                self._update_libvirt_domain()
+                self.update_libvirt_domain()
 
                 async with self.change_libvirt_state(event="STARTED"):
                     self.libvirt_domain.createWithFlags(
@@ -3473,8 +3473,10 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 self.untrusted_qdb.rm(key)
 
     # TODO async; update this in constructor
-    def _update_libvirt_domain(self):
+    def update_libvirt_domain(self):
         """Re-initialise :py:attr:`libvirt_domain`."""
+        if self.app.vmm.offline_mode:
+            return
         domain_config = self.create_config_file()
         try:
             self._libvirt_domain = self.app.vmm.libvirt_conn.defineXML(
