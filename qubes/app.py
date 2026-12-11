@@ -188,6 +188,7 @@ class VirConnectWrapper:
                 code = exc.get_error_code()
                 if code == libvirt.VIR_ERR_NO_DOMAIN:
                     domain.log.info("Discarding absent domain")
+                    domain.close()
                     self._domains.discard(domain)
                     continue
                 domain.log.exception(
@@ -908,6 +909,8 @@ class VMCollection:
 
         self._dict[value.qid] = value
         if _enable_events:
+            if isinstance(value, qubes.vm.qubesvm.QubesVM):
+                value.update_libvirt_domain()
             value.events_enabled = True
             self.app.fire_event("domain-add", vm=value)
 
@@ -1608,6 +1611,8 @@ class Qubes(qubes.PropertyHolder):
         self.property_require("updatevm", allow_none=True)
 
         for vm in self.domains:
+            if isinstance(vm, qubes.vm.qubesvm.QubesVM):
+                vm.update_libvirt_domain()
             vm.events_enabled = True
             vm.fire_event("domain-load")
 
