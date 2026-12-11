@@ -2702,9 +2702,8 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             if self.libvirt_domain:
                 self.libvirt_domain.undefine()
         except libvirt.libvirtError as e:
-            if e.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
-                # already undefined
-                pass
+            if e.get_error_code() != libvirt.VIR_ERR_NO_DOMAIN:
+                raise
         if self._libvirt_domain is not None:
             self._libvirt_domain.close()
             self._libvirt_domain = None
