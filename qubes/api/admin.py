@@ -2351,7 +2351,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.firewall.Set",
         wants_arg=False,
-        wants_payload=True,
+        wants_payload=None,
         dest_adminvm=False,
         scope="local",
         write=True,
@@ -2727,7 +2727,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.notes.Set",
         wants_arg=False,
-        wants_payload=True,
+        wants_payload=None,
         dest_adminvm=False,
         scope="local",
         write=True,
