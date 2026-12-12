@@ -11,7 +11,7 @@
         {% if counter.update({'i': counter.i + 1}) %}{% endif %}
     {%- endif %}
 
-    {%- if options.get('read-only', 'no') == 'yes' %}
+    {%- if options.get('read-only', 'no') == 'yes' or device.mode == 'r' %}
     <readonly />
     {%- endif %}
 
