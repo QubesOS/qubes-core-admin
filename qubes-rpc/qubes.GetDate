@@ -39,7 +39,7 @@ def main(argv):
     if clockvm is None:
         return
 
-    if clockvm.klass == 'AdminVM' or not clockvm.is_running():
+    if clockvm.name == 'dom0' or not clockvm.is_running():
         env = {**os.environ, "LC_ALL": "C"}
         # print dom0 time if clockvm is dom0 or is not running
         date_arg = "-Ins" if arg else "-Iseconds"
