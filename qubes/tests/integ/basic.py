@@ -24,6 +24,7 @@
 from distutils import spawn
 
 import asyncio
+import json
 import os
 import subprocess
 import tempfile
