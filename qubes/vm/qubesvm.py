@@ -2347,6 +2347,15 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
         Return value may be one of those:
 
+        =============== ========================================================
+        return value    meaning
+        =============== ========================================================
+        ``'Halted'``    Machine is not active.
+        ``'Transient'`` Machine is running, but does not have :program:`guid`
+                        or :program:`qrexec` available.
+        ``'Running'``   Machine is ready and running.
+        ``'Paused'``    Machine is paused.
+        ``'Suspended'`` Machine is S3-suspended.
         ``'Halting'``   Machine is in process of shutting down.
         ``'Dying'``     Machine is still in process of shutting down.
         ``'Crashed'``   Machine crashed and is unusable, probably because of
