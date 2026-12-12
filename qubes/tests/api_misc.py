@@ -147,6 +147,32 @@ class TC_00_API_Misc(qubes.tests.QubesTestCase):
             ],
         )
 
+    def test_004_features_request_too_many(self):
+        qdb_entries = {
+            f"/features-request/supported-rpc.test.{i}": b"1"
+            for i in range(qubes.api.misc.MAX_FEATURES_REQUEST + 1)
+        }
+        self.configure_qdb(qdb_entries)
+        with self.assertRaisesRegex(
+            qubes.exc.ProtocolError, "Too many requested features"
+        ):
+            self.call_mgmt_func(b"qubes.FeaturesRequest")
+        self.assertEqual(self.app.mock_calls, [])
+        self.assertEqual(
+            self.src.mock_calls,
+            [mock.call.untrusted_qdb.list("/features-request/")],
+        )
+
+    def test_005_features_request_max(self):
+        qdb_entries = {
+            f"/features-request/supported-rpc.test.{i}": b"1"
+            for i in range(qubes.api.misc.MAX_FEATURES_REQUEST)
+        }
+        self.configure_qdb(qdb_entries)
+        response = self.call_mgmt_func(b"qubes.FeaturesRequest")
+        self.assertIsNone(response)
+        self.assertEqual(self.app.mock_calls, [mock.call.save()])
+
     def test_010_notify_tools(self):
         qdb_entries = {
             "/qubes-tools/version": b"1",
