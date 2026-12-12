@@ -19,10 +19,35 @@
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 
+import fcntl
 import qubesadmin
 import os
 import subprocess
 import sys
+import time
+
+# Requests are passed to the clockvm one at a time: each one keeps a
+# qrexec-client in dom0 until the clockvm answers.
+LOCK_PATH = "/run/qubes/qubes.GetDate.lock"
+# how long to wait for requests of other qubes; every running qube asks at
+# the same time after resume from suspend
+LOCK_TIMEOUT = 60
+# how long the clockvm may take to answer one request
+CLOCKVM_TIMEOUT = 10
+
+def lock_clockvm_calls():
+    lock = os.fdopen(os.open(LOCK_PATH, os.O_RDONLY | os.O_CREAT, 0o640), "rb")
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                lock.close()
+                print("timed out waiting for other requests", file=sys.stderr)
+                sys.exit(1)
+            time.sleep(0.1)
 
 def main(argv):
     args = len(sys.argv)
@@ -39,15 +64,22 @@ def main(argv):
     if clockvm is None:
         return
 
-    if clockvm.klass == 'AdminVM' or not clockvm.is_running():
+    if clockvm.name == 'dom0' or not clockvm.is_running():
         env = {**os.environ, "LC_ALL": "C"}
         # print dom0 time if clockvm is dom0 or is not running
         date_arg = "-Ins" if arg else "-Iseconds"
         os.execve("/usr/bin/date", ("date", "-u", date_arg), env)
     else:
         # passthrough request to the clockvm
-        p = clockvm.run_service("qubes.GetDate" + arg, stdout=None, stdin=subprocess.DEVNULL)
-        p.wait()
+        with lock_clockvm_calls():
+            p = clockvm.run_service("qubes.GetDate" + arg, stdout=None, stdin=subprocess.DEVNULL)
+            try:
+                p.wait(timeout=CLOCKVM_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                print("timed out waiting for the clockvm", file=sys.stderr)
+                sys.exit(1)
 
 if __name__ == '__main__':
     main(sys.argv)

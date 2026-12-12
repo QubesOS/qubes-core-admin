@@ -23,7 +23,11 @@ import sys
 import os
 import re
 import subprocess
+import threading
 from qubesadmin import Qubes
+
+# how long the clockvm may take to answer
+CLOCKVM_TIMEOUT = 10
 
 def main():
     os.environ['LC_ALL'] = 'C'
@@ -41,8 +45,15 @@ def main():
             clockvm.name))
         sys.exit(0)
 
-    with clockvm.run_service('qubes.GetDate+nanoseconds') as p:
-        untrusted_date_out = p.stdout.read(36)
+    p = clockvm.run_service('qubes.GetDate+nanoseconds')
+    # don't wait forever for the clockvm
+    timer = threading.Timer(CLOCKVM_TIMEOUT, p.kill)
+    timer.start()
+    try:
+        with p:
+            untrusted_date_out = p.stdout.read(36)
+    finally:
+        timer.cancel()
     try:
         untrusted_date_out.decode('ascii', 'strict')
     except UnicodeDecodeError:
