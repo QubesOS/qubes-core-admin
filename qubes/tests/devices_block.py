@@ -1389,6 +1389,16 @@ class TC_00_Block(qubes.tests.QubesTestCase):
             loop.run_until_complete(self.ext.on_domain_start(front, None))
         self.ext.attach_and_notify.assert_not_called()
 
+    def test_084_required_read_only_device_xml(self):
+        back_vm = TestVM(name="sys-usb", qdb=get_qdb(mode="r"))
+        vm = TestVM({}, running=False)
+        dev = qubes.ext.block.BlockDevice(Port(back_vm, "sda", "block"))
+        # the way templates/libvirt/xen.xml includes a required device
+        device_xml = vm.app.env.get_template(
+            "libvirt/devices/block.xml"
+        ).render(device=dev, vm=vm, options={"frontend-dev": "xvdi"})
+        self.assertIn("<readonly />", device_xml)
+
     def test_090_on_domain_shutdown_frontend(self):
         # a frontend that has a device attached is shutting down;
         # the detach event is expected
