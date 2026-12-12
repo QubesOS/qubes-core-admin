@@ -286,8 +286,8 @@ class QubesHost:
         self._cpu_family = None
         self._cpu_model = None
 
-        self.stats_cache_time = None
-        self.stats_cache_data = {}
+        self._stats_cache_time = None
+        self._stats_cache_data = {}
 
     def _fetch(self):
         if self._no_cpus is not None:
@@ -383,17 +383,22 @@ class QubesHost:
         self._fetch()
         return "hvm_directio" in self._physinfo["virt_caps"]
 
-    def is_stats_cache_valid(self) -> bool:
+    def check_stats_cache_validity(self) -> dict[str, float]:
         """
-        Check if statistics cache is still valid.
+        Check if statistics cache is still valid and return a dictionary
+        containing the current time as well as the remaining cache time till
+        expiration, which can be 0 or negative if expired.
         """
-        if not self.stats_cache_data or not self.stats_cache_time:
-            return False
         current_time = time.monotonic()
-        time_diff = current_time - self.stats_cache_time
-        if time_diff >= self.app.stats_interval:
-            return False
-        return True
+        validity = {}
+        validity["current_time"] = current_time
+        if not self._stats_cache_data or not self._stats_cache_time:
+            validity["time_remaining"] = 0.0
+        else:
+            elapsed = current_time - self._stats_cache_time
+            remaining = self.app.stats_interval - elapsed
+            validity["time_remaining"] = remaining
+        return validity
 
     def get_vm_stats(self, only_domid=None):
         """Measure cpu usage for all domains at once.
@@ -499,11 +504,12 @@ class QubesHost:
         """
         # pylint: disable=too-many-statements
 
-        if not only_domid and self.is_stats_cache_valid():
-            return self.stats_cache_time, self.stats_cache_data
+        validity = self.check_stats_cache_validity()
+        if not only_domid and validity["time_remaining"] > 0:
+            return self._stats_cache_time, self._stats_cache_data
 
-        current_time = time.monotonic()
-        previous = self.stats_cache_data
+        current_time = validity["current_time"]
+        previous = self._stats_cache_data
         current = {}
         if self.app.vmm.is_xen:
             info = self.app.vmm.xc.domain_getinfo(0, 1024)
@@ -531,8 +537,8 @@ class QubesHost:
                 info.append(dom_info_dict)
 
         cpu_usage_raw_denominator = None
-        if self.stats_cache_time:
-            time_diff = current_time - self.stats_cache_time
+        if self._stats_cache_time:
+            time_diff = current_time - self._stats_cache_time
             cpu_usage_raw_denominator = 100 / time_diff / 1_000_000_000
 
         def calculate_cpu_usage_raw(current_cpu_time, previous_cpu_time):
@@ -705,9 +711,9 @@ class QubesHost:
                 else:
                     current[domid]["cpu_usage_internal"] = 0
 
-        self.stats_cache_time = current_time
-        self.stats_cache_data = current
-        return self.stats_cache_time, self.stats_cache_data
+        self._stats_cache_time = current_time
+        self._stats_cache_data = current
+        return self._stats_cache_time, self._stats_cache_data
 
 
 class VMCollection:

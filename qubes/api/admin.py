@@ -2677,18 +2677,17 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
 
         self.send_event(self.app, "connection-established")
 
-        interval = self.app.stats_interval
-        if self.app.host.stats_cache_time:
-            current_time = time.monotonic()
-            cache_diff = current_time - self.app.host.stats_cache_time
+        validity = self.app.host.check_stats_cache_validity()
+        if validity["time_remaining"] <= 0:
+            interval = self.app.stats_interval
+        else:
             # Adjusting the first sleep allows the client to query from cache
             # on first request, sleep just enough for the cache to have been
             # generated and on second request, be the first to generate the
             # cache or use the cache. From then on, it will sleep
             # ``stats_interval``.
-            interval = self.app.stats_interval - cache_diff
-            if interval <= 0:
-                interval = self.app.stats_interval
+            interval = validity["time_remaining"]
+
         try:
             while True:
                 self._send_stats_single(only_vm=only_vm, filters=stats_filters)

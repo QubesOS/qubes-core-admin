@@ -125,8 +125,10 @@ class TC_00_AdminVM(qubes.tests.QubesTestCase):
 
         self.app.vmm = unittest.mock.Mock()
         self.app.vmm.offline_mode = False
-        self.app.host.stats_cache_time = time.monotonic()
-        self.app.host.stats_cache_data[self.vm.xid] = {
+        # pylint: disable=protected-access
+        self.app.host._stats_cache_time = time.monotonic()
+        # pylint: disable=protected-access
+        self.app.host._stats_cache_data[self.vm.xid] = {
             "memory_assigned_usable": 4241
         }
         self.assertEqual(self.vm.get_mem(), 4241)

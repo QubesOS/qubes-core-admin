@@ -847,17 +847,19 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
         self.assertIsNotNone(prev_time)
 
         # Test using data from cache.
+        print("time: ", prev_time)
+        print("info: ", prev_info)
         time.sleep(self.app.stats_interval / 2)
         new_time, new_info = self.app.host.get_vm_stats()
         self.assertEqual(prev_time, new_time)
         self.assertEqual(prev_info, new_info)
 
         # Test cache expired.
-        self.app.host.stats_cache_data[0]["cpu_time"] -= (
+        self.app.host._stats_cache_data[0]["cpu_time"] -= (
             8 * 10**8
         )  # 0.8s X interval
-        self.app.host.stats_cache_data[1]["cpu_time"] -= 10**9  # 1s X interval
-        self.app.host.stats_cache_data[2]["cpu_time"] -= 10**9  # 1s X interval
+        self.app.host._stats_cache_data[1]["cpu_time"] -= 10**9  # 1s X interval
+        self.app.host._stats_cache_data[2]["cpu_time"] -= 10**9  # 1s X interval
 
         time.sleep(self.app.stats_interval / 2)
         info_time, info = self.app.host.get_vm_stats()
@@ -1001,8 +1003,8 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
                 ]:
                     with open(avail_file, "w", encoding="ascii") as file:
                         file.write(content)
-                    self.app.host.stats_cache_time = None
-                    self.app.host.stats_cache_data = {}
+                    self.app.host._stats_cache_time = None
+                    self.app.host._stats_cache_data = {}
                     _, info = self.app.host.get_vm_stats()
                     self.assertEqual(info[0]["memory_available"], expected)
                     self.assertNotIn("memory_available", info[1])
@@ -1010,8 +1012,8 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
 
                 with open(avail_file, "w", encoding="ascii") as file:
                     file.write("garbage")
-                self.app.host.stats_cache_time = None
-                self.app.host.stats_cache_data = {}
+                self.app.host._stats_cache_time = None
+                self.app.host._stats_cache_data = {}
                 _, info = self.app.host.get_vm_stats()
                 self.assertNotIn("memory_available", info[0])
 
