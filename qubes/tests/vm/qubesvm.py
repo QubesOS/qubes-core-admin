@@ -34,6 +34,9 @@ import lxml.etree
 import unittest.mock
 
 import shutil
+from contextlib import asynccontextmanager
+
+import libvirt
 
 import qubes
 import qubes.exc
@@ -462,14 +465,13 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         old_watch = unittest.mock.Mock()
         vm._qdb_connection_watch = old_watch
         self.app.vmm.offline_mode = False
-        with unittest.mock.patch.object(
-            vm, "is_running", lambda: True
-        ), unittest.mock.patch(
-            "qubesdb.QubesDB", side_effect=qubesdb.Error(111, "refused")
-        ), unittest.mock.patch(
-            "asyncio.get_event_loop"
-        ), unittest.mock.patch.object(
-            vm, "log"
+        with (
+            unittest.mock.patch.object(vm, "is_running", lambda: True),
+            unittest.mock.patch(
+                "qubesdb.QubesDB", side_effect=qubesdb.Error(111, "refused")
+            ),
+            unittest.mock.patch("asyncio.get_event_loop"),
+            unittest.mock.patch.object(vm, "log"),
         ):
             vm.on_domain_init_loaded("domain-load")
             vm.log.warning.assert_called_once()
@@ -576,12 +578,15 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 
     def test_172_maxmem_running_nohotplug(self):
         vm = self.get_vm()
-        with unittest.mock.patch.object(
-            type(vm),
-            "use_memory_hotplug",
-            new_callable=unittest.mock.PropertyMock,
-            return_value=False,
-        ), unittest.mock.patch.object(vm, "is_halted", return_value=False):
+        with (
+            unittest.mock.patch.object(
+                type(vm),
+                "use_memory_hotplug",
+                new_callable=unittest.mock.PropertyMock,
+                return_value=False,
+            ),
+            unittest.mock.patch.object(vm, "is_halted", return_value=False),
+        ):
             with self.assertRaises(qubes.exc.QubesVMNotHaltedError) as cm:
                 vm.maxmem = 1000
             self.assertIs(cm.exception.vm, vm)
@@ -3132,6 +3137,18 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
                 with self.assertRaises(qubes.exc.QubesVMShutdownTimeoutError):
                     self.loop.run_until_complete(vm.shutdown())
 
+            mock_async_sub.reset_mock()
+            with self.subTest("skip-fail-domain-halted"):
+                mock_proc.communicate.return_value = (
+                    b"Oh no (xen-fail-and-halt)",
+                    None,
+                )
+                mock_proc.returncode = 1
+                orig_is_halted = vm.is_halted
+                vm.is_halted = unittest.mock.Mock(side_effect=[False, True])
+                self.loop.run_until_complete(vm.shutdown())
+                vm.is_halted = orig_is_halted
+
     @unittest.mock.patch("asyncio.create_subprocess_exec")
     def test_700_run_service(self, mock_subprocess):
         start_mock = unittest.mock.AsyncMock()
@@ -3408,13 +3425,12 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         vm.storage = unittest.mock.Mock()
         vm.storage.remove = unittest.mock.AsyncMock()
         vm._domain_stopped_event_handled = True
-        with tempfile.TemporaryDirectory() as tmpdir, unittest.mock.patch(
-            "qubes.config.qubes_base_dir", tmpdir
-        ), unittest.mock.patch.object(
-            vm, "is_halted", return_value=True
-        ), unittest.mock.patch.object(
-            vm, "remove_logs"
-        ) as mock_remove_logs:
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            unittest.mock.patch("qubes.config.qubes_base_dir", tmpdir),
+            unittest.mock.patch.object(vm, "is_halted", return_value=True),
+            unittest.mock.patch.object(vm, "remove_logs") as mock_remove_logs,
+        ):
             self.loop.run_until_complete(vm.remove_from_disk())
         vm.storage.remove.assert_called_once_with()
         return mock_remove_logs
@@ -3496,9 +3512,10 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
             os.mkdir(os.path.join(tmpdir, "qubes/qubesdb.test-inst-work.log.1"))
             kept.append("qubes/qubesdb.test-inst-work.log.1")
 
-            with unittest.mock.patch(
-                "qubes.config.qube_log_files", log_files
-            ), unittest.mock.patch.object(vm, "log") as mock_log:
+            with (
+                unittest.mock.patch("qubes.config.qube_log_files", log_files),
+                unittest.mock.patch.object(vm, "log") as mock_log,
+            ):
                 vm.remove_logs()
             mock_log.warning.assert_not_called()
 
@@ -3516,12 +3533,14 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "guid.test-inst-test.log")
             open(path, "w", encoding="ascii").close()
-            with unittest.mock.patch(
-                "qubes.config.qube_log_files", {tmpdir: ("guid.{}.log",)}
-            ), unittest.mock.patch.object(
-                vm, "log"
-            ) as mock_log, unittest.mock.patch(
-                "os.unlink", side_effect=PermissionError("denied")
+            with (
+                unittest.mock.patch(
+                    "qubes.config.qube_log_files", {tmpdir: ("guid.{}.log",)}
+                ),
+                unittest.mock.patch.object(vm, "log") as mock_log,
+                unittest.mock.patch(
+                    "os.unlink", side_effect=PermissionError("denied")
+                ),
             ):
                 vm.remove_logs()
             mock_log.warning.assert_called_once_with(
@@ -3532,6 +3551,264 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         """no-logs-cleanup set to false still removes the logs."""
         mock_remove_logs = self._test_remove_from_disk_logs(False)
         mock_remove_logs.assert_called_once_with()
+
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.libvirt_domain")
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.change_libvirt_state")
+    def test_750_pause(self, mock_state, mock_libvirt):
+        # pylint: disable=unused-argument
+        pre_paused = False
+
+        async def _pre_paused(qube, event, **kwargs):
+            nonlocal pre_paused
+            pre_paused = True
+
+        vm = self.get_vm()
+        vm.add_handler("domain-pre-paused", _pre_paused)
+        patch = unittest.mock.patch
+        with self.subTest("halted"):
+            with (
+                patch.object(vm, "is_running", return_value=False),
+                patch.object(vm, "get_power_state", return_value="Halted"),
+            ):
+                with self.assertRaises(qubes.exc.QubesVMNotRunningError):
+                    self.loop.run_until_complete(vm.pause())
+                mock_state.assert_not_called()
+                self.assertFalse(pre_paused)
+        pre_paused = False
+
+        with patch.object(vm, "is_running", return_value=True):
+            with self.subTest("suspended"):
+                with patch.object(
+                    vm, "get_power_state", return_value="Suspended"
+                ):
+                    with self.assertRaises(qubes.exc.QubesVMNotRunningError):
+                        self.loop.run_until_complete(vm.pause())
+                    mock_state.assert_not_called()
+                    self.assertFalse(pre_paused)
+            mock_state.reset_mock()
+            pre_paused = False
+
+            with self.subTest("running"):
+                with patch.object(
+                    vm, "get_power_state", return_value="Running"
+                ):
+                    self.loop.run_until_complete(vm.pause())
+                    mock_state.assert_called_once_with(event="SUSPENDED")
+                    self.assertTrue(pre_paused)
+            mock_state.reset_mock()
+            pre_paused = False
+
+            with self.subTest("paused"):
+                with patch.object(vm, "get_power_state", return_value="Paused"):
+                    self.loop.run_until_complete(vm.pause())
+                    mock_state.assert_not_called()
+                    self.assertFalse(pre_paused)
+            mock_state.reset_mock()
+            pre_paused = False
+
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.libvirt_domain")
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.change_libvirt_state")
+    def test_751_unpause(self, mock_state, mock_libvirt):
+        # pylint: disable=unused-argument
+        pre_unpaused = False
+
+        async def _pre_unpaused(qube, event, **kwargs):
+            nonlocal pre_unpaused
+            pre_unpaused = True
+
+        vm = self.get_vm()
+        vm.add_handler("domain-pre-unpaused", _pre_unpaused)
+        patch = unittest.mock.patch
+        with self.subTest("halted"):
+            with (
+                patch.object(vm, "is_running", return_value=False),
+                patch.object(vm, "get_power_state", return_value="Halted"),
+            ):
+                with self.assertRaises(qubes.exc.QubesVMNotPausedError):
+                    self.loop.run_until_complete(vm.unpause())
+                mock_state.assert_not_called()
+                self.assertFalse(pre_unpaused)
+        mock_state.reset_mock()
+        pre_unpaused = False
+
+        with patch.object(vm, "is_running", return_value=True):
+            with self.subTest("suspended"):
+                with patch.object(
+                    vm, "get_power_state", return_value="Suspended"
+                ):
+                    with self.assertRaises(qubes.exc.QubesVMNotPausedError):
+                        self.loop.run_until_complete(vm.unpause())
+                    mock_state.assert_not_called()
+                    self.assertFalse(pre_unpaused)
+            mock_state.reset_mock()
+            pre_unpaused = False
+
+            with self.subTest("running"):
+                with patch.object(
+                    vm, "get_power_state", return_value="Running"
+                ):
+                    with self.assertRaises(qubes.exc.QubesVMNotPausedError):
+                        self.loop.run_until_complete(vm.unpause())
+                    mock_state.assert_not_called()
+                    self.assertFalse(pre_unpaused)
+            mock_state.reset_mock()
+            pre_unpaused = False
+
+            with self.subTest("paused"):
+                with patch.object(vm, "get_power_state", return_value="Paused"):
+                    self.loop.run_until_complete(vm.unpause())
+                    mock_state.assert_called_once_with(event="RESUMED")
+                    self.assertTrue(pre_unpaused)
+            mock_state.reset_mock()
+            pre_unpaused = False
+
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.libvirt_domain")
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.change_libvirt_state")
+    def test_752_suspend(self, mock_state, mock_libvirt):
+        # pylint: disable=unused-argument
+        vm = self.get_vm()
+        patch = unittest.mock.patch
+        with self.subTest("halted"):
+            with (
+                patch.object(vm, "is_running", return_value=False),
+                patch.object(vm, "get_power_state", return_value="Halted"),
+            ):
+                with self.assertRaises(qubes.exc.QubesVMNotRunningError):
+                    self.loop.run_until_complete(vm.suspend())
+                mock_state.assert_not_called()
+        mock_state.reset_mock()
+
+        with patch.object(vm, "is_running", return_value=True):
+            with self.subTest("suspended"):
+                with patch.object(
+                    vm, "get_power_state", return_value="Suspended"
+                ):
+                    self.loop.run_until_complete(vm.suspend())
+                    mock_state.assert_not_called()
+            mock_state.reset_mock()
+
+            with (
+                patch.object(vm, "get_power_state", return_value="Running"),
+                patch.object(vm, "run_service_for_stdio") as mock_run,
+            ):
+
+                with self.subTest("running"):
+                    self.loop.run_until_complete(vm.suspend())
+                    mock_run.assert_not_called()
+                    mock_state.assert_called_once_with(event="PMSUSPENDED")
+                mock_state.reset_mock()
+                mock_run.reset_mock()
+
+                with self.subTest("running"):
+                    vm.features["qrexec"] = True
+                    self.loop.run_until_complete(vm.suspend())
+                    mock_run.assert_called_once_with(
+                        "qubes.SuspendPre", user="root"
+                    )
+                    mock_state.assert_called_once_with(event="PMSUSPENDED")
+                mock_state.reset_mock()
+                mock_run.reset_mock()
+
+                with self.subTest("running but timeout of on service"):
+                    mock_run.side_effect = asyncio.TimeoutError
+                    self.loop.run_until_complete(vm.suspend())
+                    mock_run.assert_called_once_with(
+                        "qubes.SuspendPre", user="root"
+                    )
+                    mock_state.assert_called_once_with(event="PMSUSPENDED")
+                mock_state.reset_mock()
+                mock_run.reset_mock()
+
+                with self.subTest("running but failed on service"):
+                    mock_run.side_effect = subprocess.CalledProcessError(
+                        1, "qubes.SuspendPre", stderr=b"oh no"
+                    )
+                    self.loop.run_until_complete(vm.suspend())
+                    mock_run.assert_called_once_with(
+                        "qubes.SuspendPre", user="root"
+                    )
+                    mock_state.assert_called_once_with(event="PMSUSPENDED")
+                mock_state.reset_mock()
+                mock_run.reset_mock()
+
+                with self.subTest("running but failed to suspend"):
+                    mock_state.side_effect = libvirt.libvirtError("fail")
+                    with self.assertRaises(libvirt.libvirtError):
+                        self.loop.run_until_complete(vm.suspend())
+                    mock_run.assert_called_once_with(
+                        "qubes.SuspendPre", user="root"
+                    )
+                    mock_state.assert_called()
+                mock_state.reset_mock()
+                mock_run.reset_mock()
+
+                with self.subTest(
+                    "running but failed to suspend and could pause"
+                ):
+
+                    @asynccontextmanager
+                    async def passes(*args, **kwargs):
+                        yield
+
+                    error = libvirt.libvirtError("fail")
+                    error.get_error_code = unittest.mock.Mock(
+                        return_value=libvirt.VIR_ERR_OPERATION_UNSUPPORTED
+                    )
+                    mock_state.side_effect = [error, passes()]
+                    self.loop.run_until_complete(vm.suspend())
+                    mock_run.assert_called_once_with(
+                        "qubes.SuspendPre", user="root"
+                    )
+                    mock_state.assert_called_with(event="SUSPENDED")
+                mock_state.reset_mock()
+                mock_run.reset_mock()
+
+            with self.subTest("paused"):
+                with patch.object(vm, "get_power_state", return_value="Paused"):
+                    with self.assertRaises(qubes.exc.QubesVMNotRunningError):
+                        self.loop.run_until_complete(vm.suspend())
+                    mock_state.assert_not_called()
+            mock_state.reset_mock()
+
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.libvirt_domain")
+    @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.change_libvirt_state")
+    def test_753_resume(self, mock_state, mock_libvirt):
+        # pylint: disable=unused-argument
+        vm = self.get_vm()
+        patch = unittest.mock.patch
+        with self.subTest("halted"):
+            with (
+                patch.object(vm, "is_running", return_value=False),
+                patch.object(vm, "get_power_state", return_value="Halted"),
+            ):
+                with self.assertRaises(qubes.exc.QubesVMNotSuspendedError):
+                    self.loop.run_until_complete(vm.resume())
+                mock_state.assert_not_called()
+        mock_state.reset_mock()
+
+        with patch.object(vm, "is_running", return_value=True):
+            with self.subTest("suspended"):
+                with patch.object(
+                    vm, "get_power_state", return_value="Suspended"
+                ):
+                    self.loop.run_until_complete(vm.resume())
+                    mock_state.assert_called_once_with(event="STARTED")
+            mock_state.reset_mock()
+
+            with self.subTest("running"):
+                with patch.object(
+                    vm, "get_power_state", return_value="Running"
+                ):
+                    with self.assertRaises(qubes.exc.QubesVMNotSuspendedError):
+                        self.loop.run_until_complete(vm.resume())
+                    mock_state.assert_not_called()
+            mock_state.reset_mock()
+
+            with self.subTest("paused"):
+                with patch.object(vm, "get_power_state", return_value="Paused"):
+                    self.loop.run_until_complete(vm.resume())
+                    mock_state.assert_called_once_with(event="RESUMED")
+            mock_state.reset_mock()
 
     def test_800_reset_icon_event(self):
         class TestVM2(qubes.vm.qubesvm.QubesVM):
@@ -3651,53 +3928,71 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 
     async def _test_850_lifecycle_change(self):
         vm = self.get_vm(cls=qubes.vm.appvm.AppVM)
+        vm._lifecycle_waiter.setdefault("LIFE", {}).setdefault("waiter", None)
 
         with self.subTest(msg="Yield raises"):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
             with self.assertRaises(ValueError):
                 async with vm.change_libvirt_state(event="LIFE"):
                     raise ValueError
 
         with self.subTest("Normal conditions"):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
             async with asyncio.timeout(1):
                 async with vm.change_libvirt_state(event="LIFE"):
                     vm.end_lifecycle_waiter(event="LIFE")
 
         with self.subTest("Event comes after some time"):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
             async with asyncio.timeout(2):
                 async with vm.change_libvirt_state(event="LIFE"):
                     await asyncio.sleep(1)
                     vm.end_lifecycle_waiter(event="LIFE")
 
         with self.subTest("Event never arrives and timeout is raised"):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
             async with asyncio.timeout(4):
                 with self.assertRaises(asyncio.TimeoutError):
                     async with vm.change_libvirt_state(event="LIFE", timeout=1):
                         await asyncio.sleep(2)
 
         with self.subTest("Timeout does not break later waits"):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
             with self.assertRaises(asyncio.TimeoutError):
                 async with vm.change_libvirt_state(event="LIFE", timeout=0.1):
                     pass
             async with asyncio.timeout(1):
                 async with vm.change_libvirt_state(event="LIFE"):
                     vm.end_lifecycle_waiter(event="LIFE")
-            self.assertIsNone(vm._lifecycle_waiter["LIFE"])
+            self.assertIsNone(vm._lifecycle_waiter["LIFE"]["waiter"])
 
         with self.subTest("Event after a timeout"):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
             with self.assertRaises(asyncio.TimeoutError):
                 async with vm.change_libvirt_state(event="LIFE", timeout=0.1):
                     pass
             vm.end_lifecycle_waiter(event="LIFE")
-            self.assertIsNone(vm._lifecycle_waiter["LIFE"])
+            self.assertIsNone(vm._lifecycle_waiter["LIFE"]["waiter"])
+
+        with self.subTest("Event is acknowledged and extends timeout"):
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
+            async with asyncio.timeout(4):
+                async with vm.change_libvirt_state(event="LIFE", timeout=1):
+                    vm.extend_lifecycle_waiter(event="LIFE", timeout=None)
+                    await asyncio.sleep(2)
+                    vm.end_lifecycle_waiter(event="LIFE")
+
+        with self.subTest("Event is acknowledged and extends int timeout"):
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
+            async with asyncio.timeout(4):
+                async with vm.change_libvirt_state(event="LIFE", timeout=1):
+                    vm.extend_lifecycle_waiter(event="LIFE", timeout=5)
+                    await asyncio.sleep(2)
+                    vm.end_lifecycle_waiter(event="LIFE")
 
         with self.subTest("Cancel only ends the cancelled wait"):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"] = {}
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
 
             async def wait_for_event():
                 async with vm.change_libvirt_state(event="LIFE"):
@@ -3706,7 +4001,7 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
             cancelled = asyncio.create_task(wait_for_event())
             concurrent = asyncio.create_task(wait_for_event())
             await asyncio.sleep(0)
-            waiter = vm._lifecycle_waiter["LIFE"]
+            waiter = vm._lifecycle_waiter["LIFE"]["waiter"]
             cancelled.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await cancelled
@@ -3718,14 +4013,14 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
             vm.end_lifecycle_waiter(event="LIFE")
             async with asyncio.timeout(1):
                 await asyncio.gather(concurrent, later)
-            self.assertIsNone(vm._lifecycle_waiter["LIFE"])
+            self.assertIsNone(vm._lifecycle_waiter["LIFE"]["waiter"])
 
         with self.subTest(
             "Event never arrives but we don't wait for it either"
         ):
-            vm._lifecycle_waiter["LIFE"] = None
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
             async with asyncio.timeout(1):
-                async with vm.change_libvirt_state(event="LIFE", wait=False):
+                async with vm.change_libvirt_state(event="LIFE", timeout=None):
                     pass
 
     def test_830_start_failed_reason_ascii(self):
