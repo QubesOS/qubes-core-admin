@@ -2987,20 +2987,10 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         """
         if not self.is_running():
             return 0
-        try:
-            return self.libvirt_domain.memoryStats()["actual"]
-        except libvirt.libvirtError as e:
-            if e.get_error_code() in (
-                # qube no longer exists
-                libvirt.VIR_ERR_NO_DOMAIN,
-                # libxl_domain_info failed (race condition from isActive)
-                libvirt.VIR_ERR_INTERNAL_ERROR,
-            ):
-                return 0
-            self.log.exception(
-                "libvirt error code: {!r}".format(e.get_error_code())
-            )
-            raise
+        _info_time, info = self.app.host.get_vm_stats()
+        if self.xid not in info:
+            return 0
+        return info[self.xid]["memory_assigned_usable"]
 
     def get_mem_static_max(self):
         """Get maximum memory available to VM.
@@ -3013,41 +3003,15 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
     def get_cputime(self):
         """Get total CPU time burned by this domain since start.
 
-        :returns: CPU time usage [FIXME unit].
-        :rtype: FIXME
+        :returns: CPU time usage in nanosecond
+        :rtype: int
         """
-
-        if self.libvirt_domain is None:
-            return 0
-
-        if self.libvirt_domain is None:
-            return 0
         if not self.is_running():
             return 0
-
-        try:
-            if not self.is_running():
-                return 0
-
-            # this does not work, because libvirt
-            # return self.libvirt_domain.getCPUStats(
-            #      libvirt.VIR_NODE_CPU_STATS_ALL_CPUS, 0)[0]['cpu_time']/10**9
-
-            return self.libvirt_domain.info()[4]
-
-        except libvirt.libvirtError as e:
-            if e.get_error_code() in (
-                # qube no longer exists
-                libvirt.VIR_ERR_NO_DOMAIN,
-                # libxl_domain_info failed (race condition from isActive)
-                libvirt.VIR_ERR_INTERNAL_ERROR,
-            ):
-                return 0
-
-            self.log.exception(
-                "libvirt error code: {!r}".format(e.get_error_code())
-            )
-            raise
+        _info_time, info = self.app.host.get_vm_stats()
+        if self.xid not in info:
+            return 0
+        return info[self.xid]["cpu_time"] / 1000000
 
     # miscellanous
 

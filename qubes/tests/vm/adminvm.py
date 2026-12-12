@@ -22,7 +22,7 @@ import os
 import subprocess
 import unittest
 import unittest.mock
-import libvirt
+import time
 
 import qubes
 import qubes.exc
@@ -125,13 +125,13 @@ class TC_00_AdminVM(qubes.tests.QubesTestCase):
 
         self.app.vmm = unittest.mock.Mock()
         self.app.vmm.offline_mode = False
-        self.vm.libvirt_domain.memoryStats = unittest.mock.Mock()
-        self.vm.libvirt_domain.memoryStats.return_value = {"actual": 4241}
+        # pylint: disable=protected-access
+        self.app.host._stats_cache_time = time.monotonic()
+        # pylint: disable=protected-access
+        self.app.host._stats_cache_data[self.vm.xid] = {
+            "memory_assigned_usable": 4241
+        }
         self.assertEqual(self.vm.get_mem(), 4241)
-
-        self.vm.libvirt_domain.memoryStats.side_effect = libvirt.libvirtError
-        with self.assertRaises(libvirt.libvirtError):
-            self.vm.get_mem()
 
     @unittest.skip("mock object does not support this")
     def test_303_get_mem_static_max(self):
