@@ -84,3 +84,29 @@ class TC_50_Admin(qubes.tests.QubesTestCase):
         self.ext.on_tag_set_or_remove(
             "test-vm1", "admin-permission:admin.vm.tag.Set", "work"
         )
+
+    def test_002_tag_created_vm_with_protected(self):
+        tags = (
+            "work created-by-dom0 guivm-sys-gui audiovm-sys-audio "
+            "relayvm-sys-relay project-1"
+        )
+        mgmt = mock.MagicMock()
+        mgmt.name = "mgmt"
+        mgmt.features = {"tag-created-vm-with": tags}
+        dom0 = mock.MagicMock(spec=qubes.vm.adminvm.AdminVM)
+        dom0.name = "dom0"
+        dom0.features = {"tag-created-vm-with": tags}
+        for creator, expected in (
+            (mgmt, {"created-by-mgmt", "work", "project-1"}),
+            (dom0, {"created-by-dom0"} | set(tags.split())),
+        ):
+            with self.subTest(creator=creator.name):
+                vm = mock.MagicMock()
+                vm.app.domains = {creator.name: creator}
+                vm.tags = {f"created-by-{creator.name}"}
+                self.ext.on_tag_add(
+                    vm,
+                    f"domain-tag-add:created-by-{creator.name}",
+                    f"created-by-{creator.name}",
+                )
+                self.assertEqual(vm.tags, expected)
