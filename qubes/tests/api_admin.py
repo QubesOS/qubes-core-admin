@@ -3406,6 +3406,44 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         self.assertFalse(mock_detach.called)
         self.assertFalse(self.app.save.called)
 
+    def test_498_vm_device_arg_no_backend(self):
+        for method, payload in (
+            (b"Attach", b"required='no'"),
+            (b"Assign", b"required='yes'"),
+            (b"Detach", b""),
+            (b"Unassign", b""),
+            (b"Set.assignment", b"required"),
+            (b"Attached", b""),
+            (b"Assigned", b""),
+        ):
+            with self.subTest(method=method):
+                with self.assertRaises(qubes.exc.ProtocolError):
+                    self.call_mgmt_func(
+                        b"admin.vm.device.testclass." + method,
+                        b"test-vm1",
+                        b"test-vm1",
+                        payload,
+                    )
+        self.assertFalse(self.app.save.called)
+
+    def test_499_vm_device_arg_unknown_backend(self):
+        for method, payload in (
+            (b"Attach", b"required='no'"),
+            (b"Assign", b"required='yes'"),
+            (b"Detach", b""),
+            (b"Unassign", b""),
+            (b"Set.assignment", b"required"),
+        ):
+            with self.subTest(method=method):
+                with self.assertRaises(qubes.exc.QubesVMNotFoundError):
+                    self.call_mgmt_func(
+                        b"admin.vm.device.testclass." + method,
+                        b"test-vm1",
+                        b"no-such-vm+1234",
+                        payload,
+                    )
+        self.assertFalse(self.app.save.called)
+
     @unittest.mock.patch("qubes.storage.Storage.remove")
     @unittest.mock.patch("shutil.rmtree")
     def test_500_vm_remove(self, mock_rmtree, mock_remove):
