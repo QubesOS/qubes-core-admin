@@ -259,7 +259,7 @@ def _default_virt_mode(self):
         return "pvh"
 
 
-def _default_with_template(prop, default, active):
+def default_with_template(prop, default, active):
     """Return a callable for 'default' argument of a property. Use a value
     from a template (if any), otherwise *default*
 
@@ -296,7 +296,7 @@ def _default_maxmem(self):
         default_maxmem, int(self.app.host.memory_total / 1024 / 2)
     )
 
-    return _default_with_template("maxmem", default_maxmem, active=True)(self)
+    return default_with_template("maxmem", default_maxmem, active=True)(self)
 
 
 def _default_kernelopts(self):
@@ -844,7 +844,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         type=int,
         setter=_setter_positive_int,
         # fmt: off
-        default=_default_with_template(
+        default=default_with_template(
             "memory",
             lambda self: qubes.config.defaults[
                 (
@@ -883,7 +883,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         "vcpus",
         type=int,
         setter=_setter_positive_int,
-        default=_default_with_template("vcpus", 2, active=False),
+        default=default_with_template("vcpus", 2, active=False),
         doc="Number of virtual CPUs for a qube. TemplateBasedVMs use its "
         "template's value by default.",
     )
@@ -893,7 +893,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         "kernel",
         type=str,
         setter=_setter_kernel,
-        default=_default_with_template(
+        default=default_with_template(
             "kernel", lambda self: self.app.default_kernel, active=False
         ),
         doc="Kernel used by this domain. TemplateBasedVMs use its "
@@ -927,7 +927,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         "default_user",
         type=str,
         # pylint: disable=no-member
-        default=_default_with_template("default_user", "user", active=True),
+        default=default_with_template("default_user", "user", active=True),
         setter=_setter_default_user,
         doc="Default user to start applications as. TemplateBasedVMs use its "
         "template's value by default.",
@@ -936,7 +936,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
     qrexec_timeout = qubes.property(
         "qrexec_timeout",
         type=int,
-        default=_default_with_template(
+        default=default_with_template(
             "qrexec_timeout",
             lambda self: self.app.default_qrexec_timeout,
             active=True,
@@ -950,7 +950,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
     shutdown_timeout = qubes.property(
         "shutdown_timeout",
         type=int,
-        default=_default_with_template(
+        default=default_with_template(
             "shutdown_timeout",
             lambda self: self.app.default_shutdown_timeout,
             active=True,
@@ -999,7 +999,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         "management_dispvm",
         load_stage=4,
         allow_none=True,
-        default=_default_with_template(
+        default=default_with_template(
             "management_dispvm",
             (lambda self: self.app.management_dispvm),
             active=True,
