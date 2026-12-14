@@ -456,6 +456,7 @@ done
 %{python3_sitelib}/qubes/tests/events.py
 %{python3_sitelib}/qubes/tests/ext_admin.py
 %{python3_sitelib}/qubes/tests/ext_audio.py
+%{python3_sitelib}/qubes/tests/ext_backup_restore.py
 %{python3_sitelib}/qubes/tests/ext_core_features.py
 %{python3_sitelib}/qubes/tests/ext_custom_persist.py
 %{python3_sitelib}/qubes/tests/ext_gui.py

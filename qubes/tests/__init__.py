@@ -1894,6 +1894,7 @@ def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
         "qubes.tests.storage_zfs",
         "qubes.tests.ext_admin",
         "qubes.tests.ext_audio",
+        "qubes.tests.ext_backup_restore",
         "qubes.tests.ext_core_features",
         "qubes.tests.ext_custom_persist",
         "qubes.tests.ext_gui",
