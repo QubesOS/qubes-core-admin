@@ -88,7 +88,18 @@ def defer_tpl(self, qube, template_alt):
             # Change active template while qube is running.
             with self.assertRaises(qubes.exc.QubesVMNotHaltedError):
                 qube.template = template_alt
+            self.assertTrue(qube.property_is_default("active_template"))
             return
+
+    active_seen = []
+
+    def ext_handler(vm, _event, **_kwargs):
+        active_seen.append(vm.active_template)
+
+    # Extensions register their handlers on LocalVM.
+    ext_handlers = qubes.vm.LocalVM.__handlers__["property-set:template"]
+    ext_handlers.add(ext_handler)
+    self.addCleanup(ext_handlers.discard, ext_handler)
 
     with mock.patch.object(qube, "get_power_state") as mock_power:
         mock_power.return_value = "Running"
@@ -111,6 +122,9 @@ def defer_tpl(self, qube, template_alt):
         self.assertEqual(qube.template, template_alt)
         self.assertEqual(qube.active_template, template_orig)
         self.assertFalse(qube.property_is_default("active_template"))
+
+        # Extension handlers always saw the template in use.
+        self.assertEqual(active_seen, [template_orig] * 3)
 
     with (
         mock.patch.object(qube, "get_power_state") as mock_power,
