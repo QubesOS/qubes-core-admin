@@ -72,7 +72,7 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
             event="domain-shutdown", timeout=self.testvm.shutdown_timeout
         )
         if must_start:
-            self._wait_for_event(event=event[0], timeout=5)
+            self._wait_for_event(event=start_events[0], timeout=5)
             for event in start_events[1:]:
                 self._wait_for_event(
                     event=event, timeout=self.testvm.qrexec_timeout
