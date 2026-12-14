@@ -375,7 +375,7 @@ class AdminVM(LocalVM):
             try:
                 qubes_group = grp.getgrnam("qubes")
                 user = qubes_group.gr_mem[0]
-            except KeyError as e:
+            except (KeyError, IndexError) as e:
                 self.log.warning("Default user not found: %s", str(e))
                 user = "root"
 
