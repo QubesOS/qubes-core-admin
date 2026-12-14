@@ -1947,14 +1947,14 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             # an exception gets thrown.
             self._domain_stopped_event_handled = True
 
-            if detail == libvirt.VIR_DOMAIN_EVENT_STOPPED_REBOOT:
-                self._check_reboot_counter()
-                self.log.info(
-                    "Reboot requested, allowed to start: %s",
-                    self._start_requested,
-                )
-
             try:
+                if detail == libvirt.VIR_DOMAIN_EVENT_STOPPED_REBOOT:
+                    self._check_reboot_counter()
+                    self.log.info(
+                        "Reboot requested, allowed to start: %s",
+                        self._start_requested,
+                    )
+
                 if self._start_requested:
                     await self.save_mem()
                     self.libvirt_domain.destroy()
