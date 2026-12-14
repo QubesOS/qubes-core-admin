@@ -28,6 +28,7 @@ import subprocess
 from typing import Optional
 
 import qubes.config
+import qubes.firewall
 import qubes.vm.appvm
 import qubes.vm.qubesvm
 
@@ -644,6 +645,15 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         """
         # pylint: disable=unused-argument
         qubes.vm.appvm.domain_loaded(self)
+
+    @qubes.events.handler("domain-create-on-disk")
+    def on_domain_create_on_disk(self, _event, **_kwargs) -> None:
+        """
+        Save the firewall rules cloned from the disposable template, which
+        exist only in memory, unless loading from disk gives the same rules.
+        """
+        if self.firewall.rules != qubes.firewall.Firewall(self).rules:
+            self.firewall.save()
 
     async def wait_operational_preload(
         self, service: str, timeout: int | float
