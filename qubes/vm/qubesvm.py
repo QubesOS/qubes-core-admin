@@ -1949,7 +1949,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
             try:
                 if detail == libvirt.VIR_DOMAIN_EVENT_STOPPED_REBOOT:
-                    self._check_reboot_counter()
+                    self._check_and_increment_reboot_counter()
                     self.log.info(
                         "Reboot requested, allowed to start: %s",
                         self._start_requested,
