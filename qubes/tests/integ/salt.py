@@ -24,7 +24,6 @@ import os
 import shutil
 import subprocess
 import sys
-import unittest
 import warnings
 
 import qubes.tests
@@ -566,7 +565,6 @@ class SaltVMTestMixin(SaltTestMixin):
         self.assertEqual(stdout, "{}\n".format(self.vm.name).encode())
         self.assertEqual(stderr, b"")
 
-    @unittest.expectedFailure
     def test_002_grains_id(self):
         vmname = self.make_vm_name("target")
         tplname = self.make_vm_name("tpl")
