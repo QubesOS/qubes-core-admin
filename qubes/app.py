@@ -128,7 +128,7 @@ class VirConnectWrapper:
     def _setup(self) -> None:
         self._conn = libvirt.open(self._uri)
         self.is_alive = True
-        self._conn.setKeepAlive(interval=1, count=3)
+        self._conn.setKeepAlive(interval=5, count=3)
         self._conn.registerCloseCallback(self._mark_dead, "watcher")
         self.log.info("Libvirt connection established")
 
