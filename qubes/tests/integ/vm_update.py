@@ -523,12 +523,15 @@ SHA256:
         elif self.template.count("archlinux"):
             self.loop.run_until_complete(
                 self.testvm1.run_for_stdio(
-                    "rm -f /etc/pacman.d/*.conf &&"
-                    "echo '[testrepo]' > /etc/pacman.d/70-test.conf &&"
-                    "echo 'SigLevel = Optional TrustAll'"
-                    " >> /etc/pacman.d/70-test.conf &&"
-                    "echo 'Server = http://localhost:8080/'"
-                    " >> /etc/pacman.d/70-test.conf",
+                    # pacman.conf also defines repositories outside pacman.d.
+                    "cat > /etc/pacman.conf",
+                    input=(
+                        b"[options]\n"
+                        b"Architecture = auto\n"
+                        b"[testrepo]\n"
+                        b"SigLevel = Optional TrustAll\n"
+                        b"Server = http://localhost:8080/\n"
+                    ),
                     user="root",
                 )
             )
@@ -739,8 +742,11 @@ SHA256:
         self.start_vm_with_proxy_repo()
 
         pkcon = "pkcon"
+        refresh = "refresh"
         if "archlinux" in self.template:
             pkcon = "pkgcli"
+            # The ALPM backend skips database updates unless forced.
+            refresh = "refresh force"
 
         with self.qrexec_policy(
             "qubes.UpdatesProxy",
@@ -751,7 +757,7 @@ SHA256:
 
             # update repository metadata
             self.assertRunCommandReturnCode(
-                self.testvm1, f"{pkcon} refresh", self.ret_code_ok
+                self.testvm1, f"{pkcon} {refresh}", self.ret_code_ok
             )
 
             # install test package
