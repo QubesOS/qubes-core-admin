@@ -21,6 +21,7 @@
 #
 
 import asyncio
+from asyncio.subprocess import Process
 import datetime
 import fcntl
 import functools
@@ -148,7 +149,11 @@ class SendWorker:
             final_proc = await asyncio.create_subprocess_exec(
                 *tar_final_cmd, stdout=self.backup_stdout
             )
-            retcode = await final_proc.wait()
+            try:
+                retcode = await final_proc.wait()
+            except BaseException:
+                await _stop_process(final_proc)
+                raise
             if retcode >= 2:
                 # handle only exit code 2 (tar fatal error) or
                 # greater (call failed?)
@@ -162,6 +167,44 @@ class SendWorker:
             os.remove(os.path.join(self.base_dir, filename))
 
         self.log.debug("Finished sending thread")
+
+
+async def _stop_process(proc: Process, timeout: float = 10) -> None:
+    """Terminate a process and wait for it. Kill it if it does not end within
+    the timeout."""
+
+    async def drain(stream: asyncio.StreamReader) -> None:
+        while await stream.read(65536):
+            pass
+
+    async def finish() -> None:
+        # asyncio's wait() returns only once the pipes of the process are
+        # closed: read what is left in them, nobody else does now
+        readers = [
+            stream
+            for stream in (proc.stdout, proc.stderr)
+            if isinstance(stream, asyncio.StreamReader)
+        ]
+        await asyncio.gather(
+            *(drain(s) for s in readers), proc.wait(), return_exceptions=True
+        )
+
+    for stop in (proc.terminate, proc.kill):
+        # once reaped, its pid may belong to another process
+        if proc.returncode is None:
+            try:
+                stop()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(finish(), timeout)
+            return
+        except asyncio.TimeoutError:
+            pass
+    # not raised: it would replace the error or cancel being handled
+    logging.getLogger("qubes.backup").warning(
+        "process %d (or a child holding its pipes) did not end", proc.pid
+    )
 
 
 async def launch_proc_with_pty(
@@ -184,13 +227,18 @@ async def launch_proc_with_pty(
             termios.tcsetattr(ctty_fd, termios.TCSANOW, termios_p)
 
     pty_master, pty_slave = os.openpty()
-    p = await asyncio.create_subprocess_exec(
-        *args,
-        stdin=stdin,
-        stdout=stdout,
-        stderr=stderr,
-        preexec_fn=lambda: set_ctty(pty_slave, pty_master)
-    )
+    try:
+        p = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            preexec_fn=lambda: set_ctty(pty_slave, pty_master)
+        )
+    except BaseException:
+        os.close(pty_master)
+        os.close(pty_slave)
+        raise
     os.close(pty_slave)
     # pylint: disable=consider-using-with
     return p, open(pty_master, "wb+", buffering=0)
@@ -220,14 +268,19 @@ async def launch_scrypt(action, input_name, output_name, passphrase):
         prompts = (b"Please enter passphrase: ", b"Please confirm passphrase: ")
     else:
         prompts = (b"Please enter passphrase: ",)
-    for prompt in prompts:
-        actual_prompt = await p.stderr.read(len(prompt))
-        if actual_prompt != prompt:
-            raise qubes.exc.QubesException(
-                "Unexpected prompt from scrypt: {}".format(actual_prompt)
-            )
-        pty.write(passphrase + b"\n")
-        pty.flush()
+    try:
+        for prompt in prompts:
+            actual_prompt = await p.stderr.read(len(prompt))
+            if actual_prompt != prompt:
+                raise qubes.exc.QubesException(
+                    "Unexpected prompt from scrypt: {}".format(actual_prompt)
+                )
+            pty.write(passphrase + b"\n")
+            pty.flush()
+    except BaseException:
+        pty.close()
+        await _stop_process(p)
+        raise
     # save it here, so garbage collector would not close it (which would kill
     #  the child)
     p.pty = pty
@@ -597,7 +650,13 @@ class Backup:
             scrypt_passphrase,
         )
 
-        retcode = await scrypt.wait()
+        try:
+            retcode = await scrypt.wait()
+        except BaseException:
+            await _stop_process(scrypt)
+            raise
+        finally:
+            scrypt.pty.close()
         if retcode:
             raise qubes.exc.QubesException(
                 "Failed to compute hmac of header file: "
@@ -639,6 +698,7 @@ class Backup:
         run_error = "size_limit"
         scrypt = None
         while run_error == "size_limit":
+            scrypt = None
             # Prepare a first chunk
             chunkfile = file_basename + ".%03d.enc" % i
             i += 1
@@ -665,13 +725,15 @@ class Backup:
                 )
 
                 self.log.debug("handle_streams returned: {}".format(run_error))
-            except:
+                scrypt.stdin.close()
+                await scrypt.wait()
+            except BaseException:
                 if scrypt is not None:
-                    scrypt.terminate()
+                    await _stop_process(scrypt)
                 raise
-
-            scrypt.stdin.close()
-            await scrypt.wait()
+            finally:
+                if scrypt is not None:
+                    scrypt.pty.close()
             self.log.debug("scrypt return code: {}".format(scrypt.returncode))
             if scrypt.returncode:
                 raise qubes.exc.QubesException(
@@ -762,11 +824,8 @@ class Backup:
                     await self._split_and_send(
                         tar_sparse.stdout, backup_tempfile, output_queue
                     )
-                except:
-                    try:
-                        tar_sparse.terminate()
-                    except ProcessLookupError:
-                        pass
+                except BaseException:
+                    await _stop_process(tar_sparse)
                     raise
                 finally:
                     if file_info.cleanup_func is not None:
@@ -791,8 +850,8 @@ class Backup:
     async def _monitor_process(proc, error_message):
         try:
             await proc.wait()
-        except:
-            proc.terminate()
+        except BaseException:
+            await _stop_process(proc)
             raise
 
         if proc.returncode:
@@ -862,7 +921,8 @@ class Backup:
                     and feature != "preload-dispvm-max"
                 ):
                     del backup_app.domains[qid].features[feature]
-        backup_app.save()
+        backup_app.save(lock=False)
+        backup_app.close()
         del backup_app
 
         header_files = await self._prepare_backup_header()

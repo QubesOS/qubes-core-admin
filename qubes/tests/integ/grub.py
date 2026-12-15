@@ -21,36 +21,67 @@
 #
 #
 
+"""Tests of qubes booting the kernel of their own disk, with kernel set to "".
+The tests use the system qubesd through the Admin API, with the admin_app and
+make_vm fixtures of qubesadmin.tests.integ."""
+
 import os
 import subprocess
-import sys
-import unittest
+from typing import TYPE_CHECKING
+
+import pytest
 
 import qubes.tests
 
+if TYPE_CHECKING:
+    from qubesadmin.tests.integ import AsyncQubes, AsyncVM, MakeVM
 
-class GrubBase(object):
+
+def _vm_name(name: str) -> str:
+    """Return the name of a test qube, with the test prefix."""
+    import qubesadmin.tests.integ
+
+    return qubesadmin.tests.integ.VMPREFIX + name
+
+
+# installing a kernel and booting three times can take long
+@pytest.mark.async_timeout(3600)
+class GrubBase:
     virt_mode = None
     kernel = None
     force_dracut = False
 
-    def setUp(self):
-        super(GrubBase, self).setUp()
-        supported = False
-        if self.template.startswith("fedora-"):
-            supported = True
-        elif self.template.startswith("debian-"):
-            supported = True
-        elif self.template.startswith("archlinux"):
-            supported = True
-        if not supported:
-            self.skipTest(
-                "Template {} not supported by this test".format(self.template)
-            )
-        if "dracut" in self.id() and not self.template.startswith("debian-"):
-            self.skipTest("dracut already tested in default test for Fedora")
+    @pytest.fixture(autouse=True)
+    def _setup(
+        self,
+        admin_app: "AsyncQubes",
+        make_vm: "MakeVM",
+        template: str,
+        request: pytest.FixtureRequest,
+    ) -> None:
+        """Store the app, make_vm and template on the test, and skip unsupported
+        templates.
 
-    def install_packages(self, vm):
+        The dracut tests run only on Debian, since Fedora uses dracut by
+        default.
+        """
+        # pylint: disable=attribute-defined-outside-init
+        self.app = admin_app
+        self.make_vm = make_vm
+        self.template = template
+        self.skip_unsupported(template)
+        if "dracut" in request.node.name and not template.startswith("debian-"):
+            pytest.skip("dracut already tested in default test for Fedora")
+
+    def skip_unsupported(self, template: str) -> None:
+        """Skip the test if the template is not supported. Subclasses add their
+        own skips."""
+        if not template.startswith(("fedora-", "debian-", "archlinux")):
+            pytest.skip(
+                "Template {} not supported by this test".format(template)
+            )
+
+    async def install_packages(self, vm: "AsyncVM") -> None:
         if os.environ.get("QUBES_TEST_SKIP_KERNEL_INSTALL") == "1":
             return
         else:
@@ -88,19 +119,19 @@ class GrubBase(object):
             assert False, "Unsupported template?!"
 
         # wait for full VM startup first, to have functional network
-        self.loop.run_until_complete(self.wait_for_session(vm))
+        await qubes.tests.wait_for_session(vm)
 
         for cmd in [cmd_install1, cmd_install2, cmd_update_grub]:
             try:
-                self.loop.run_until_complete(vm.run_for_stdio(cmd, user="root"))
+                await vm.run_for_stdio(cmd, user="root")
             except subprocess.CalledProcessError as err:
-                self.fail(
+                pytest.fail(
                     "Failed command: {}\nSTDOUT: {}\nSTDERR: {}".format(
                         cmd, err.stdout, err.stderr
                     )
                 )
 
-    def get_kernel_version(self, vm):
+    async def get_kernel_version(self, vm: "AsyncVM") -> bytes:
         if self.template.startswith("fedora-"):
             cmd_get_kernel_version = (
                 "rpm -q kernel-core|sort -V|tail -1|" "cut -d - -f 3-"
@@ -113,191 +144,142 @@ class GrubBase(object):
         elif self.template.startswith("archlinux"):
             cmd_get_kernel_version = (
                 "pacman -Q linux|sort -V|tail -1|cut -d ' ' -f 2"
-                "|sed 's/\.arch/-arch/'"
+                "|sed 's/\\.arch/-arch/'"
             )
         else:
             raise RuntimeError("Unsupported template?!")
 
-        kver, _ = self.loop.run_until_complete(
-            vm.run_for_stdio(cmd_get_kernel_version, user="root")
-        )
+        kver, _ = await vm.run_for_stdio(cmd_get_kernel_version, user="root")
         return kver.strip()
 
-    def assertXenScrubPagesEnabled(self, vm):
-        enabled, _ = self.loop.run_until_complete(
-            vm.run_for_stdio(
-                "cat /sys/devices/system/xen_memory/xen_memory0/scrub_pages || "
-                "echo 1"
-            )
+    async def assert_xen_scrub_pages_enabled(self, vm: "AsyncVM") -> None:
+        """Check that Xen scrub pages is enabled in the qube, or that the qube
+        has no such setting.
+        """
+        stdout, _ = await vm.run_for_stdio(
+            "cat /sys/devices/system/xen_memory/xen_memory0/scrub_pages || "
+            "echo 1"
         )
-        enabled = enabled.decode().strip()
-        self.assertEqual(
-            enabled, "1", "Xen scrub pages not enabled in {}".format(vm.name)
+        enabled = stdout.decode().strip()
+        assert enabled == "1", "Xen scrub pages not enabled in {}".format(
+            vm.name
         )
 
-    def test_000_standalone_vm(self):
-        self.testvm1 = self.app.add_new_vm(
-            "StandaloneVM", name=self.make_vm_name("vm1"), label="red"
-        )
-        self.testvm1.virt_mode = self.virt_mode
+    async def clone_template(self, name: str, cls: str) -> "AsyncVM":
+        """Create a copy of the template under test, of the given class, in the
+        virt_mode of the test class"""
+        vm = await self.app.clone_vm(self.template, _vm_name(name), new_cls=cls)
+        vm.label = "red"
+        vm.virt_mode = self.virt_mode
         if self.virt_mode == "hvm":
-            self.set_hvm(self.testvm1)
-        self.testvm1.features.update(self.app.domains[self.template].features)
-        self.testvm1.clone_properties(self.app.domains[self.template])
-        self.loop.run_until_complete(
-            self.testvm1.clone_disk_files(self.app.domains[self.template])
-        )
-        self.loop.run_until_complete(self.testvm1.start())
-        self.install_packages(self.testvm1)
-        kver = self.get_kernel_version(self.testvm1)
-        self.loop.run_until_complete(self.testvm1.shutdown(wait=True))
+            qubes.tests.SystemTestCase.set_hvm(vm)
+        return vm
 
-        self.testvm1.kernel = self.kernel
-        if self.virt_mode == "hvm":
-            # HVM has disabled memory-hotplug, which means VM is started with
-            # full maxmem and need extra memory for page structures for full
-            # maxmem
-            self.testvm1.memory = 450
-        self.loop.run_until_complete(self.testvm1.start())
-        actual_kver, _ = self.loop.run_until_complete(
-            self.testvm1.run_for_stdio("uname -r")
-        )
-        self.assertEqual(actual_kver.strip(), kver)
+    async def test_000_standalone_vm(self) -> None:
+        testvm1 = await self.clone_template("vm1", "StandaloneVM")
+        await testvm1.start()
+        await self.install_packages(testvm1)
+        kver = await self.get_kernel_version(testvm1)
+        await testvm1.shutdown(wait=True)
 
-        self.assertXenScrubPagesEnabled(self.testvm1)
-
-    def test_010_template_based_vm(self):
-        self.test_template = self.app.add_new_vm(
-            "TemplateVM", name=self.make_vm_name("template"), label="red"
-        )
-        self.test_template.virt_mode = self.virt_mode
-        if self.virt_mode == "hvm":
-            self.set_hvm(self.test_template)
-        self.test_template.features.update(
-            self.app.domains[self.template].features
-        )
-        self.test_template.clone_properties(self.app.domains[self.template])
-        self.loop.run_until_complete(
-            self.test_template.clone_disk_files(self.app.domains[self.template])
-        )
-
-        self.testvm1 = self.app.add_new_vm(
-            "AppVM",
-            template=self.test_template,
-            name=self.make_vm_name("vm1"),
-            label="red",
-        )
-        self.loop.run_until_complete(self.testvm1.create_on_disk())
-        self.loop.run_until_complete(self.test_template.start())
-        self.install_packages(self.test_template)
-        kver = self.get_kernel_version(self.test_template)
-        self.loop.run_until_complete(self.test_template.shutdown(wait=True))
-
-        self.test_template.kernel = self.kernel
+        testvm1.kernel = self.kernel
         if self.virt_mode == "hvm":
             # HVM has disabled memory-hotplug, which means VM is started with
             # full maxmem and need extra memory for page structures for full
             # maxmem
-            self.test_template.memory = 450
+            testvm1.memory = 450
+        await testvm1.start()
+        actual_kver, _ = await testvm1.run_for_stdio("uname -r")
+        assert actual_kver.strip() == kver
+
+        await self.assert_xen_scrub_pages_enabled(testvm1)
+
+    async def test_001_standalone_vm_dracut(self) -> None:
+        self.force_dracut = True
+        await self.test_000_standalone_vm()
+
+    async def test_010_template_based_vm(self) -> None:
+        test_template = await self.clone_template("template", "TemplateVM")
+        testvm1 = await self.make_vm("vm1", template=test_template)
+        await test_template.start()
+        await self.install_packages(test_template)
+        kver = await self.get_kernel_version(test_template)
+        await test_template.shutdown(wait=True)
+
+        test_template.kernel = self.kernel
+        if self.virt_mode == "hvm":
+            # HVM has disabled memory-hotplug, which means VM is started with
+            # full maxmem and need extra memory for page structures for full
+            # maxmem
+            test_template.memory = 450
 
         # Check if TemplateBasedVM boots and has the right kernel
-        self.loop.run_until_complete(self.testvm1.start())
-        actual_kver, _ = self.loop.run_until_complete(
-            self.testvm1.run_for_stdio("uname -r")
-        )
-        self.assertEqual(actual_kver.strip(), kver)
+        await testvm1.start()
+        actual_kver, _ = await testvm1.run_for_stdio("uname -r")
+        assert actual_kver.strip() == kver
 
-        self.assertXenScrubPagesEnabled(self.testvm1)
+        await self.assert_xen_scrub_pages_enabled(testvm1)
 
         # And the same for the TemplateVM itself
-        self.loop.run_until_complete(self.test_template.start())
-        actual_kver, _ = self.loop.run_until_complete(
-            self.test_template.run_for_stdio("uname -r")
-        )
-        self.assertEqual(actual_kver.strip(), kver)
+        await test_template.start()
+        actual_kver, _ = await test_template.run_for_stdio("uname -r")
+        assert actual_kver.strip() == kver
 
-        self.assertXenScrubPagesEnabled(self.test_template)
+        await self.assert_xen_scrub_pages_enabled(test_template)
 
-    def test_001_standalone_vm_dracut(self):
+    async def test_011_template_based_vm_dracut(self) -> None:
         self.force_dracut = True
-        self.test_000_standalone_vm()
-
-    def test_011_template_based_vm_dracut(self):
-        self.force_dracut = True
-        self.test_010_template_based_vm()
+        await self.test_010_template_based_vm()
 
 
-@unittest.skipUnless(
-    os.path.exists("/var/lib/qubes/vm-kernels/pvgrub2"),
-    "grub-xen package not installed",
+@pytest.mark.skipif(
+    not os.path.exists("/var/lib/qubes/vm-kernels/pvgrub2"),
+    reason="grub-xen package not installed",
 )
 class TC_40_PVGrub(GrubBase):
+    __test__ = True
     virt_mode = "pv"
     kernel = None
 
-    def setUp(self):
-        if "fedora" in self.template:
+    def skip_unsupported(self, template: str) -> None:
+        """Skip templates whose kernel is compressed with zstd, which pvgrub2
+        cannot read, then apply the common skips.
+        """
+        if "fedora" in template:
             # requires a zstd decompression filter in grub
             # (see grub_file_filter_id enum in grub sources)
-            self.skipTest(
+            pytest.skip(
                 "Fedora kernel is compressed with zstd "
                 "which is not supported by pvgrub2"
             )
-        if "debian-13" in self.template:
+        if "debian-13" in template:
             # requires a zstd decompression filter in grub
             # (see grub_file_filter_id enum in grub sources)
-            self.skipTest(
+            pytest.skip(
                 "Debian 13 kernel is compressed with zstd "
                 "which is not supported by pvgrub2"
             )
-        if "archlinux" in self.template:
+        if "archlinux" in template:
             # requires a zstd decompression filter in grub
             # (see grub_file_filter_id enum in grub sources)
-            self.skipTest(
+            pytest.skip(
                 "Archlinux kernel is compressed with zstd "
                 "which is not supported by pvgrub2"
             )
-        super().setUp()
+        super().skip_unsupported(template)
 
 
 class TC_41_HVMGrub(GrubBase):
+    __test__ = True
     virt_mode = "hvm"
     kernel = None
 
 
-@unittest.skipUnless(
-    os.path.exists("/var/lib/qubes/vm-kernels/pvgrub2-pvh"),
-    "grub2-xen-pvh package not installed",
+@pytest.mark.skipif(
+    not os.path.exists("/var/lib/qubes/vm-kernels/pvgrub2-pvh"),
+    reason="grub2-xen-pvh package not installed",
 )
 class TC_42_PVHGrub(GrubBase):
+    __test__ = True
     virt_mode = "pvh"
     kernel = None
-
-
-def create_testcases_for_templates():
-    yield from qubes.tests.create_testcases_for_templates(
-        "TC_40_PVGrub",
-        TC_40_PVGrub,
-        qubes.tests.SystemTestCase,
-        module=sys.modules[__name__],
-    )
-    yield from qubes.tests.create_testcases_for_templates(
-        "TC_41_HVMGrub",
-        TC_41_HVMGrub,
-        qubes.tests.SystemTestCase,
-        module=sys.modules[__name__],
-    )
-    yield from qubes.tests.create_testcases_for_templates(
-        "TC_42_PVHGrub",
-        TC_42_PVHGrub,
-        qubes.tests.SystemTestCase,
-        module=sys.modules[__name__],
-    )
-
-
-def load_tests(loader, tests, pattern):
-    tests.addTests(loader.loadTestsFromNames(create_testcases_for_templates()))
-    return tests
-
-
-qubes.tests.maybe_create_testcases_on_import(create_testcases_for_templates)

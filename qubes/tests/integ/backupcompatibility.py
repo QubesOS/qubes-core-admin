@@ -17,19 +17,38 @@
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 
-from multiprocessing import Queue
+"""Restore of backups of the old formats. The restored qubes are checked in the
+app, and the restore adds qubes not named test-inst-*, so the tests run a
+private qubesd with the private_qubesd fixture."""
 
-import asyncio
+import contextlib
 import os
-import shutil
-import subprocess
-
-import unittest
-import sys
 import re
+import subprocess
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Collection,
+    Iterable,
+    Sequence,
+)
+from typing import Any
 
+import pytest
+import pytest_asyncio
+
+import qubes
+import qubes.exc
 import qubes.tests
 import qubes.tests.integ.backup
+import qubes.vm
+import qubes.vm.appvm
+import qubes.vm.standalonevm
+import qubes.vm.templatevm
+from qubes.tests.plugin import PrivateQubesd
+from qubes.vm.qubesvm import QubesVM
+
+# pylint: disable=redefined-outer-name
 
 QUBESXML_R2 = """
 <QubesVmCollection updatevm="3" default_kernel="3.7.6-2" default_netvm="3" default_fw_netvm="2" default_template="1" clockvm="2">
@@ -119,37 +138,69 @@ compression-filter=gzip
 """
 
 
-class TC_00_BackupCompatibility(
-    qubes.tests.integ.backup.BackupTestsMixin, qubes.tests.SystemTestCase
-):
+class CompatEnv(qubes.tests.integ.backup.BackupEnv):
+    """A BackupEnv making backups of the old formats. It removes the restored
+    test-* qubes after the test."""
 
-    def tearDown(self):
-        prefixes = ["test-", "disp-test-"]
-        if "disp-no-netvm" not in self.host_app.domains:
-            prefixes.append("disp-no-netvm")
-        self.remove_test_vms(prefix=prefixes)
-        super(TC_00_BackupCompatibility, self).tearDown()
+    async def teardown(self) -> None:
+        """Remove the restored test qubes, then do the BackupEnv teardown."""
+        try:
+            if self.setup_done:
+                prefixes = ["test-", "disp-test-"]
+                if "disp-no-netvm" not in self.qubesd.host_app.domains:
+                    prefixes.append("disp-no-netvm")
+                await self.remove_test_vms(prefixes)
+        finally:
+            await super().teardown()
 
-    def create_whitelisted_appmenus(self, filename):
-        f = open(filename, "w")
-        f.write("gnome-terminal.desktop\n")
-        f.write("nautilus.desktop\n")
-        f.write("firefox.desktop\n")
-        f.write("mozilla-thunderbird.desktop\n")
-        f.write("libreoffice-startcenter.desktop\n")
-        f.close()
+    async def remove_test_vms(self, prefixes: Collection[str]) -> None:
+        """Remove the VMs whose names start with one of prefixes, like
+        SystemTestCase.remove_test_vms()"""
+        try:
+            await qubes.tests.remove_vms_async(
+                qubes.tests.find_test_vms(
+                    self.app, self.qubesd.host_app, prefixes
+                ),
+                app=self.app,
+            )
+        except qubes.exc.QubesException:
+            pass
+        qubes.tests.remove_test_vm_leftovers(prefixes)
 
-    def create_appmenus(self, dir, template, list):
-        for name in list:
-            f = open(os.path.join(dir, name + ".desktop"), "w")
-            f.write(template.format(name=name, comment=name, command=name))
-            f.close()
+    @staticmethod
+    def create_whitelisted_appmenus(filename: str) -> None:
+        """Write a list of five application menu entries to filename."""
+        with open(filename, "w", encoding="utf-8") as file:
+            file.write("gnome-terminal.desktop\n")
+            file.write("nautilus.desktop\n")
+            file.write("firefox.desktop\n")
+            file.write("mozilla-thunderbird.desktop\n")
+            file.write("libreoffice-startcenter.desktop\n")
+
+    @staticmethod
+    def create_appmenus(
+        dirname: str, template: str, names: Iterable[str]
+    ) -> None:
+        """Write a desktop file for each of names in dirname, made from
+        template.
+        """
+        for name in names:
+            with open(
+                os.path.join(dirname, name + ".desktop"), "w", encoding="utf-8"
+            ) as file:
+                file.write(
+                    template.format(name=name, comment=name, command=name)
+                )
 
     def create_private_img(self, filename):
+        """Create a 2 GiB sparse ext4 image at filename."""
         self.create_sparse(filename, 2 * 2**30)
         subprocess.check_call(["/usr/sbin/mkfs.ext4", "-q", "-F", filename])
 
     def create_volatile_img(self, filename):
+        """Create an 11.5 GiB sparse image at filename with a table of a swap
+        and a Linux partition.
+        """
         self.create_sparse(filename, int(11.5 * 2**30))
         # here used to be sfdisk call with "0,1024,S\n,10240,L\n" input,
         # but since sfdisk folks like to change command arguments in
@@ -161,16 +212,22 @@ class TC_00_BackupCompatibility(
             "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
             "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xaa\x55"
         )
-        with open(filename, "r+") as f:
-            f.seek(0x1B0)
-            f.write(ptable)
+        with open(filename, "r+", encoding="utf-8") as file:
+            file.seek(0x1B0)
+            file.write(ptable)
 
         # TODO: mkswap
 
     def fullpath(self, name):
+        """Return the path of name in the backup directory."""
         return os.path.join(self.backupdir, name)
 
     def create_v1_files(self, r2b2=False):
+        """Create the qube directories and images of an R2 backup in the backup
+        directory.
+
+        With r2b2, also add an HVM and the netvm menu list of the template.
+        """
         appmenus_list = [
             "firefox",
             "gnome-terminal",
@@ -213,7 +270,7 @@ class TC_00_BackupCompatibility(
         )
         os.mkdir(self.fullpath("appvms/test-standalonevm/apps.templates"))
         self.create_appmenus(
-            self.fullpath("appvms/test-standalonevm/apps" ".templates"),
+            self.fullpath("appvms/test-standalonevm/apps.templates"),
             APPTEMPLATE_R2B2,
             appmenus_list,
         )
@@ -301,8 +358,8 @@ class TC_00_BackupCompatibility(
         if r2b2:
             self.create_whitelisted_appmenus(
                 self.fullpath(
-                    "vm-templates/test-template-clone/netvm-whitelisted-appmenus"
-                    ".list"
+                    "vm-templates/test-template-clone/"
+                    "netvm-whitelisted-appmenus.list"
                 )
             )
         os.mkdir(
@@ -323,13 +380,22 @@ class TC_00_BackupCompatibility(
         )
 
     def calculate_hmac(self, f_name, algorithm="sha512", password="qubes"):
-        subprocess.check_call(
-            ["openssl", "dgst", "-" + algorithm, "-hmac", password],
-            stdin=open(self.fullpath(f_name), "r"),
-            stdout=open(self.fullpath(f_name + ".hmac"), "w"),
-        )
+        """Write the HMAC of the backup file f_name next to it, with an .hmac
+        suffix.
+        """
+        with open(self.fullpath(f_name), "rb") as stdin, open(
+            self.fullpath(f_name + ".hmac"), "wb"
+        ) as stdout:
+            subprocess.check_call(
+                ["openssl", "dgst", "-" + algorithm, "-hmac", password],
+                stdin=stdin,
+                stdout=stdout,
+            )
 
     def append_backup_stream(self, f_name, stream, basedir=None):
+        """Append f_name from basedir, the backup directory by default, to
+        stream as a tar archive.
+        """
         if not basedir:
             basedir = self.backupdir
         subprocess.check_call(
@@ -339,6 +405,11 @@ class TC_00_BackupCompatibility(
     def handle_v3_file(
         self, f_name, subdir, stream, compressed=True, encrypted=True
     ):
+        """Add f_name to stream in backup format 3, under subdir.
+
+        Tar it, compress and encrypt it if asked, split it into 100 MiB parts
+        and add each part with its HMAC.
+        """
         # create inner archive
         tar_cmdline = [
             "tar",
@@ -352,40 +423,46 @@ class TC_00_BackupCompatibility(
         ]
         if compressed:
             tar_cmdline.insert(-1, "--use-compress-program=%s" % "gzip")
-        tar = subprocess.Popen(tar_cmdline, stdout=subprocess.PIPE)
-        if encrypted:
-            encryptor = subprocess.Popen(
-                [
-                    "openssl",
-                    "enc",
-                    "-e",
-                    "-aes-256-cbc",
-                    "-md",
-                    "MD5",
-                    "-pass",
-                    "pass:qubes",
-                ],
-                stdin=tar.stdout,
-                stdout=subprocess.PIPE,
+        # the processes are waited for, and their pipes closed
+        with contextlib.ExitStack() as procs:
+            tar = procs.enter_context(
+                subprocess.Popen(tar_cmdline, stdout=subprocess.PIPE)
             )
-            data = encryptor.stdout
-        else:
-            data = tar.stdout
+            if encrypted:
+                encryptor = procs.enter_context(
+                    subprocess.Popen(
+                        [
+                            "openssl",
+                            "enc",
+                            "-e",
+                            "-aes-256-cbc",
+                            "-md",
+                            "MD5",
+                            "-pass",
+                            "pass:qubes",
+                        ],
+                        stdin=tar.stdout,
+                        stdout=subprocess.PIPE,
+                    )
+                )
+                data = encryptor.stdout
+            else:
+                data = tar.stdout
 
-        stage1_dir = self.fullpath(os.path.join("stage1", subdir))
-        if not os.path.exists(stage1_dir):
-            os.makedirs(stage1_dir)
-        subprocess.check_call(
-            [
-                "split",
-                "--numeric-suffixes",
-                "--suffix-length=3",
-                "--bytes=" + str(100 * 1024 * 1024),
-                "-",
-                os.path.join(stage1_dir, os.path.basename(f_name + ".")),
-            ],
-            stdin=data,
-        )
+            stage1_dir = self.fullpath(os.path.join("stage1", subdir))
+            if not os.path.exists(stage1_dir):
+                os.makedirs(stage1_dir)
+            subprocess.check_call(
+                [
+                    "split",
+                    "--numeric-suffixes",
+                    "--suffix-length=3",
+                    "--bytes=" + str(100 * 1024 * 1024),
+                    "-",
+                    os.path.join(stage1_dir, os.path.basename(f_name + ".")),
+                ],
+                stdin=data,
+            )
 
         for part in sorted(os.listdir(stage1_dir)):
             if not re.match(
@@ -408,121 +485,178 @@ class TC_00_BackupCompatibility(
         :param encrypt: Should the backup be encrypted
         :return:
         """
-        output = open(self.fullpath("backup.bin"), "w")
-        f = open(self.fullpath("backup-header"), "w")
-        f.write(
-            BACKUP_HEADER_R2.format(
-                encrypted=str(encrypted), compressed=str(compressed)
-            )
-        )
-        f.close()
-        self.calculate_hmac("backup-header")
-        self.append_backup_stream("backup-header", output)
-        self.append_backup_stream("backup-header.hmac", output)
-        f = open(self.fullpath("qubes.xml"), "w")
-        if encrypted:
-            qubesxml = QUBESXML_R2
-            for vmname, subdir in MANGLED_SUBDIRS_R2.items():
-                qubesxml = re.sub(
-                    r"[a-z-]*/{}".format(vmname), subdir, qubesxml
-                )
-            f.write(qubesxml)
-        else:
-            f.write(QUBESXML_R2)
-        f.close()
-
-        self.handle_v3_file(
-            "qubes.xml", "", output, encrypted=encrypted, compressed=compressed
-        )
-
-        self.create_v1_files(r2b2=True)
-        for vm_type in ["appvms", "servicevms"]:
-            for vm_name in os.listdir(self.fullpath(vm_type)):
-                vm_dir = os.path.join(vm_type, vm_name)
-                for f_name in os.listdir(self.fullpath(vm_dir)):
-                    if encrypted:
-                        subdir = MANGLED_SUBDIRS_R2[vm_name]
-                    else:
-                        subdir = vm_dir
-                    self.handle_v3_file(
-                        os.path.join(vm_dir, f_name),
-                        subdir + "/",
-                        output,
-                        encrypted=encrypted,
+        with open(self.fullpath("backup.bin"), "wb") as output:
+            with open(
+                self.fullpath("backup-header"), "w", encoding="utf-8"
+            ) as file:
+                file.write(
+                    BACKUP_HEADER_R2.format(
+                        encrypted=str(encrypted), compressed=str(compressed)
                     )
+                )
+            self.calculate_hmac("backup-header")
+            self.append_backup_stream("backup-header", output)
+            self.append_backup_stream("backup-header.hmac", output)
+            with open(
+                self.fullpath("qubes.xml"), "w", encoding="utf-8"
+            ) as file:
+                if encrypted:
+                    qubesxml = QUBESXML_R2
+                    for vmname, subdir in MANGLED_SUBDIRS_R2.items():
+                        qubesxml = re.sub(
+                            r"[a-z-]*/{}".format(vmname), subdir, qubesxml
+                        )
+                    file.write(qubesxml)
+                else:
+                    file.write(QUBESXML_R2)
 
-        for vm_name in os.listdir(self.fullpath("vm-templates")):
-            vm_dir = os.path.join("vm-templates", vm_name)
-            if encrypted:
-                subdir = MANGLED_SUBDIRS_R2[vm_name]
-            else:
-                subdir = vm_dir
             self.handle_v3_file(
-                os.path.join(vm_dir, "."),
-                subdir + "/",
+                "qubes.xml",
+                "",
                 output,
                 encrypted=encrypted,
+                compressed=compressed,
             )
 
-        output.close()
+            self.create_v1_files(r2b2=True)
+            for vm_type in ["appvms", "servicevms"]:
+                for vm_name in os.listdir(self.fullpath(vm_type)):
+                    vm_dir = os.path.join(vm_type, vm_name)
+                    for f_name in os.listdir(self.fullpath(vm_dir)):
+                        if encrypted:
+                            subdir = MANGLED_SUBDIRS_R2[vm_name]
+                        else:
+                            subdir = vm_dir
+                        self.handle_v3_file(
+                            os.path.join(vm_dir, f_name),
+                            subdir + "/",
+                            output,
+                            encrypted=encrypted,
+                        )
 
-    def assertRestored(self, name, **kwargs):
+            for vm_name in os.listdir(self.fullpath("vm-templates")):
+                vm_dir = os.path.join("vm-templates", vm_name)
+                if encrypted:
+                    subdir = MANGLED_SUBDIRS_R2[vm_name]
+                else:
+                    subdir = vm_dir
+                self.handle_v3_file(
+                    os.path.join(vm_dir, "."),
+                    subdir + "/",
+                    output,
+                    encrypted=encrypted,
+                )
+
+    async def assert_restored(self, name: str, **kwargs: object) -> None:
+        """Check that the restored qube name has valid storage and the
+        properties and features given in kwargs.
+
+        The klass key checks the qube class.
+        """
         # ignore automatically added features
         ignore_features = ["servicevm"]
 
-        with self.assertNotRaises((KeyError, qubes.exc.QubesException)):
-            vm = self.app.domains[name]
-            asyncio.get_event_loop().run_until_complete(vm.storage.verify())
-            for prop, value in kwargs.items():
-                if prop == "klass":
-                    self.assertIsInstance(vm, value)
-                elif prop == "features":
-                    self.assertEqual(
-                        dict(
-                            (k, v)
-                            for k, v in vm.features.items()
-                            if k not in ignore_features
-                        ),
-                        value,
-                        "VM {} - features mismatch".format(vm.name),
+        vm = self.app.domains[name]
+        await vm.storage.verify()
+        for prop, value in kwargs.items():
+            if prop == "klass":
+                assert isinstance(value, type)
+                assert isinstance(vm, value)
+            elif prop == "features":
+                assert (
+                    dict(
+                        (k, v)
+                        for k, v in vm.features.items()
+                        if k not in ignore_features
                     )
-                elif value is qubes.property.DEFAULT:
-                    self.assertTrue(
-                        vm.property_is_default(prop),
-                        "VM {} - property {} not default".format(vm.name, prop),
-                    )
+                    == value
+                ), "VM {} - features mismatch".format(vm.name)
+            elif value is qubes.property.DEFAULT:
+                assert vm.property_is_default(
+                    prop
+                ), "VM {} - property {} not default".format(vm.name, prop)
+            else:
+                actual_value = getattr(vm, prop)
+                if isinstance(actual_value, qubes.vm.LocalVM):
+                    assert (
+                        value == actual_value.name
+                    ), "VM {} - property {}".format(vm.name, prop)
+                elif isinstance(actual_value, qubes.Label):
+                    assert (
+                        value == actual_value.name
+                    ), "VM {} - property {}".format(vm.name, prop)
                 else:
-                    actual_value = getattr(vm, prop)
-                    if isinstance(actual_value, qubes.vm.LocalVM):
-                        self.assertEqual(
-                            value,
-                            actual_value.name,
-                            "VM {} - property {}".format(vm.name, prop),
-                        )
-                    elif isinstance(actual_value, qubes.Label):
-                        self.assertEqual(
-                            value,
-                            actual_value.name,
-                            "VM {} - property {}".format(vm.name, prop),
-                        )
-                    else:
-                        self.assertEqual(
-                            value,
-                            actual_value,
-                            "VM {} - property {}".format(vm.name, prop),
-                        )
+                    assert value == actual_value, "VM {} - property {}".format(
+                        vm.name, prop
+                    )
 
-    def test_210_r2(self):
-        self.create_v3_backup(False)
 
-        self.restore_backup(
-            self.fullpath("backup.bin"),
+class CompatLVMEnv(CompatEnv):
+    """:py:class:`CompatEnv` restoring into the default LVM thin pool"""
+
+    async def setup(self) -> None:
+        """Do the CompatEnv setup and use the default LVM thin pool, or skip the
+        test without it.
+        """
+        await super().setup()
+        await self.init_lvm_pool()
+
+    async def restore_backup(
+        self,
+        source: str | None = None,
+        appvm: QubesVM | None = None,
+        options: dict[str, object] | None = None,
+        expect_errors: Sequence[str] | None = None,
+        manipulate_restore_info: (
+            Callable[[dict[str, object]], dict[str, object]] | None
+        ) = None,
+        passphrase: str = "qubes",
+    ) -> None:
+        """Restore the backup as CompatEnv does, with all volumes in the LVM
+        thin pool.
+        """
+        if options is None:
+            options = {}
+        assert self.pool is not None
+        options["override_pool"] = self.pool.name
+        await super().restore_backup(
+            source,
+            appvm,
+            options,
+            expect_errors=expect_errors,
+            manipulate_restore_info=manipulate_restore_info,
+            passphrase=passphrase,
+        )
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def compat_env(
+    private_qubesd: PrivateQubesd,
+    request: pytest.FixtureRequest,
+) -> AsyncIterator[CompatEnv]:
+    """Private qubesd: the ``env_class`` of the test class"""
+    async with qubes.tests.integ.backup.backup_env_for(
+        request.cls.env_class, private_qubesd
+    ) as env:
+        yield env
+
+
+class TC_00_BackupCompatibility:
+    __test__ = True
+    env_class = CompatEnv
+
+    async def test_210_r2(self, compat_env: CompatEnv) -> None:
+        env = compat_env
+        env.create_v3_backup(False)
+
+        await env.restore_backup(
+            env.fullpath("backup.bin"),
             options={
                 "use-default-template": True,
                 "use-default-netvm": True,
             },
         )
-        common_props = {
+        common_props: dict[str, Any] = {
             "installed_by_rpm": False,
             "kernel": qubes.property.DEFAULT,
             "kernelopts": qubes.property.DEFAULT,
@@ -531,7 +665,7 @@ class TC_00_BackupCompatibility(
             "default_user": qubes.property.DEFAULT,
             "include_in_backups": True,
             "debug": False,
-            "maxmem": min(int(self.app.host.memory_total / 1024 / 2), 4000),
+            "maxmem": min(int(env.app.host.memory_total / 1024 / 2), 4000),
             "memory": 400,
             "features": {
                 "menu-items": "gnome-terminal.desktop nautilus.desktop "
@@ -545,7 +679,7 @@ class TC_00_BackupCompatibility(
             "gui": "1",
             "menu-items": common_props["features"]["menu-items"],
         }
-        self.assertRestored(
+        await env.assert_restored(
             "test-template-clone",
             klass=qubes.vm.templatevm.TemplateVM,
             label="green",
@@ -557,25 +691,25 @@ class TC_00_BackupCompatibility(
             label="red",
             provides_network=True,
             memory=200,
-            template=self.app.default_template.name,
+            template=env.app.default_template.name,
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-testproxy", klass=qubes.vm.appvm.AppVM, **testproxy_props
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-work",
             klass=qubes.vm.appvm.AppVM,
-            template=self.app.default_template.name,
+            template=env.app.default_template.name,
             label="green",
             **common_props
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-standalonevm",
             klass=qubes.vm.standalonevm.StandaloneVM,
             label="blue",
             **template_standalone_props
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-custom-template-appvm",
             klass=qubes.vm.appvm.AppVM,
             template="test-template-clone",
@@ -583,17 +717,18 @@ class TC_00_BackupCompatibility(
             **common_props
         )
 
-    def test_220_r2_encrypted(self):
-        self.create_v3_backup(True)
+    async def test_220_r2_encrypted(self, compat_env: CompatEnv) -> None:
+        env = compat_env
+        env.create_v3_backup(True)
 
-        self.restore_backup(
-            self.fullpath("backup.bin"),
+        await env.restore_backup(
+            env.fullpath("backup.bin"),
             options={
                 "use-default-template": True,
                 "use-default-netvm": True,
             },
         )
-        common_props = {
+        common_props: dict[str, Any] = {
             "installed_by_rpm": False,
             "kernel": qubes.property.DEFAULT,
             "kernelopts": qubes.property.DEFAULT,
@@ -602,7 +737,7 @@ class TC_00_BackupCompatibility(
             "default_user": qubes.property.DEFAULT,
             "include_in_backups": True,
             "debug": False,
-            "maxmem": min(int(self.app.host.memory_total / 1024 / 2), 4000),
+            "maxmem": min(int(env.app.host.memory_total / 1024 / 2), 4000),
             "memory": 400,
             "features": {
                 "menu-items": "gnome-terminal.desktop nautilus.desktop "
@@ -616,7 +751,7 @@ class TC_00_BackupCompatibility(
             "gui": "1",
             "menu-items": common_props["features"]["menu-items"],
         }
-        self.assertRestored(
+        await env.assert_restored(
             "test-template-clone",
             klass=qubes.vm.templatevm.TemplateVM,
             label="green",
@@ -628,25 +763,25 @@ class TC_00_BackupCompatibility(
             label="red",
             provides_network=True,
             memory=200,
-            template=self.app.default_template.name,
+            template=env.app.default_template.name,
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-testproxy", klass=qubes.vm.appvm.AppVM, **testproxy_props
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-work",
             klass=qubes.vm.appvm.AppVM,
-            template=self.app.default_template.name,
+            template=env.app.default_template.name,
             label="green",
             **common_props
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-standalonevm",
             klass=qubes.vm.standalonevm.StandaloneVM,
             label="blue",
             **template_standalone_props
         )
-        self.assertRestored(
+        await env.assert_restored(
             "test-custom-template-appvm",
             klass=qubes.vm.appvm.AppVM,
             template="test-template-clone",
@@ -656,14 +791,4 @@ class TC_00_BackupCompatibility(
 
 
 class TC_01_BackupCompatibilityIntoLVM(TC_00_BackupCompatibility):
-    def setUp(self):
-        super(TC_01_BackupCompatibilityIntoLVM, self).setUp()
-        self.init_lvm_pool()
-
-    def restore_backup(self, source=None, appvm=None, options=None, **kwargs):
-        if options is None:
-            options = {}
-        options["override_pool"] = self.pool.name
-        super(TC_01_BackupCompatibilityIntoLVM, self).restore_backup(
-            source, appvm, options, **kwargs
-        )
+    env_class = CompatLVMEnv
