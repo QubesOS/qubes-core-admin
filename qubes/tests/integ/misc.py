@@ -25,124 +25,120 @@ import asyncio
 import os
 import shutil
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 import qubes.tests
+from qubes.tests.plugin import PrivateQubesd
+from qubes.vm.qubesvm import QubesVM
 
 if TYPE_CHECKING:
     from qubesadmin.tests.integ import AsyncQubes, MakeVM
 
 
-class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
-    template = None
+async def _start_testvm(qubesd: PrivateQubesd) -> QubesVM:
+    """Create the test qube on the private qubesd and start it"""
+    qubesd.init_default_template()
+    testvm = qubesd.app.add_new_vm(
+        "AppVM",
+        label="red",
+        name=qubesd.make_vm_name("vm"),
+    )
+    await testvm.create_on_disk()
+    await testvm.start()
+    assert testvm.is_running()
+    return testvm
 
-    def setUp(self):
-        super().setUp()
-        self.init_default_template(self.template)
 
-    def _on_event(self, vm, event, *args, **kwargs):
+async def _reboot(
+    qubesd: PrivateQubesd, testvm: QubesVM, must_start: bool
+) -> None:
+    """Make the qube reboot itself, and check whether it starts again"""
+    start_time = testvm.start_time
+    start_events = [
+        "domain-pre-start",
+        "domain-pre-spawn",
+        "domain-spawn",
+        "domain-start",
+    ]
+    events = ["domain-shutdown", *start_events]
+    fired_events: list[str] = []
+
+    def on_event(vm: QubesVM, event: str, *args: Any, **kwargs: Any) -> None:
         # pylint: disable=unused-argument
-        self.log.info("Received event: %s", event)
-        self.fired_events.append(event)
+        qubesd.log.info("Received event: %s", event)
+        fired_events.append(event)
 
-    def _wait_for_event(self, event, timeout):
-        self.log.info("Waiting for event '%s'", event)
+    async def wait_for_event(event: str, timeout: int) -> None:
+        qubesd.log.info("Waiting for event '%s'", event)
         for _ in range(timeout):
-            if event in self.fired_events:
+            if event in fired_events:
                 break
-            self.loop.run_until_complete(asyncio.sleep(1))
+            await asyncio.sleep(1)
         else:
-            self.fail(f"didn't receive event '{event}' after {timeout}s")
+            pytest.fail(f"didn't receive event '{event}' after {timeout}s")
 
-    def reboot(self, must_start: bool):
-        start_time = self.testvm.start_time
-        start_events = [
-            "domain-pre-start",
-            "domain-pre-spawn",
-            "domain-spawn",
-            "domain-start",
-        ]
-        events = ["domain-shutdown", *start_events]
-        self.fired_events: list[str] = []
-        for event in events:
-            self.testvm.add_handler(event, self._on_event)
+    for event in events:
+        testvm.add_handler(event, on_event)
+    try:
         try:
-            self.loop.run_until_complete(
-                self.testvm.run_service_for_stdio(
-                    "qubes.VMExec+reboot+now", user="root"
-                )
+            await testvm.run_service_for_stdio(
+                "qubes.VMExec+reboot+now", user="root"
             )
         except subprocess.CalledProcessError as e:
             if e.returncode != 129:
                 raise
-        self._wait_for_event(
-            event="domain-shutdown", timeout=self.testvm.shutdown_timeout
-        )
+        await wait_for_event("domain-shutdown", testvm.shutdown_timeout)
         if must_start:
-            self._wait_for_event(event=start_events[0], timeout=5)
+            await wait_for_event(start_events[0], 5)
             for event in start_events[1:]:
-                self._wait_for_event(
-                    event=event, timeout=self.testvm.qrexec_timeout
-                )
-            new_start_time = self.testvm.start_time
-            self.assertNotEqual(start_time, new_start_time)
+                await wait_for_event(event, testvm.qrexec_timeout)
+            assert testvm.start_time != start_time
         else:
             for _ in range(10):
-                if "domain-pre-start" in self.fired_events:
-                    self.fail("qube attempted to start again")
-                    break
-                self.loop.run_until_complete(asyncio.sleep(1))
-            self.assertFalse(self.testvm.is_running())
+                if "domain-pre-start" in fired_events:
+                    pytest.fail("qube attempted to start again")
+                await asyncio.sleep(1)
+            assert not testvm.is_running()
+    finally:
         for event in events:
-            self.testvm.remove_handler(event, self._on_event)
+            testvm.remove_handler(event, on_event)
 
-    def _reboot_prohibit(self):
-        self.gen_testvm()
-        self.log.info("Prohibiting reboot and attempting to do it anyway")
-        self.loop.run_until_complete(self.testvm.start())
-        self.assertTrue(self.testvm.is_running())
-        self.testvm.allowed_reboots = 0
-        self.reboot(must_start=False)
-        self.log.info("Done")
 
-    def _reboot_once(self):
-        self.gen_testvm()
-        self.log.info("Allows a single reboot but attempt twice")
-        self.loop.run_until_complete(self.testvm.start())
-        self.assertTrue(self.testvm.is_running())
-        self.testvm.allowed_reboots = 1
-        self.reboot(must_start=True)
-        self.reboot(must_start=False)
-        self.log.info("Done")
+class TC_06_AnyOS_Misc:
+    """Tests of reboots requested by the qube itself, on a private qubesd."""
 
-    def _reboot_infinite(self):
-        self.gen_testvm()
-        self.log.info("Allows infinite reboots and attempt twice")
-        self.loop.run_until_complete(self.testvm.start())
-        self.assertTrue(self.testvm.is_running())
-        self.testvm.allowed_reboots = -1
-        self.reboot(must_start=True)
-        self.reboot(must_start=True)
-        self.log.info("Done")
+    __test__ = True
 
-    def gen_testvm(self):
-        self.testvm = self.app.add_new_vm(
-            "AppVM",
-            label="red",
-            name=self.make_vm_name("vm"),
+    async def test_015_reboot_prohibit(
+        self, private_qubesd: PrivateQubesd
+    ) -> None:
+        """A qube with allowed_reboots 0 does not start again."""
+        private_qubesd.log.info(
+            "Prohibiting reboot and attempting to do it anyway"
         )
-        self.loop.run_until_complete(self.testvm.create_on_disk())
+        testvm = await _start_testvm(private_qubesd)
+        testvm.allowed_reboots = 0
+        await _reboot(private_qubesd, testvm, must_start=False)
 
-    def test_015_reboot_prohibit(self):
-        self._reboot_prohibit()
+    async def test_015_reboot_once(self, private_qubesd: PrivateQubesd) -> None:
+        """A qube with allowed_reboots 1 starts again only once."""
+        private_qubesd.log.info("Allows a single reboot but attempt twice")
+        testvm = await _start_testvm(private_qubesd)
+        testvm.allowed_reboots = 1
+        await _reboot(private_qubesd, testvm, must_start=True)
+        await _reboot(private_qubesd, testvm, must_start=False)
 
-    def test_015_reboot_once(self):
-        self._reboot_once()
-
-    def test_015_reboot_infinite(self):
-        self._reboot_infinite()
+    async def test_015_reboot_infinite(
+        self, private_qubesd: PrivateQubesd
+    ) -> None:
+        """A qube with allowed_reboots -1 starts again each time."""
+        private_qubesd.log.info("Allows infinite reboots and attempt twice")
+        testvm = await _start_testvm(private_qubesd)
+        testvm.allowed_reboots = -1
+        await _reboot(private_qubesd, testvm, must_start=True)
+        await _reboot(private_qubesd, testvm, must_start=True)
 
 
 class TC_06_AppVM:
