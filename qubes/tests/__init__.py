@@ -510,6 +510,10 @@ class QubesTestCase(unittest.TestCase):
 
     def setUp(self):
         super().setUp()
+        self._unraisable = []
+        self._unraisablehook_original = sys.unraisablehook
+        sys.unraisablehook = self._unraisablehook
+        self.addCleanup(self.cleanup_unraisable)
         self.addCleanup(self.cleanup_gc)
 
         try:
@@ -539,6 +543,31 @@ class QubesTestCase(unittest.TestCase):
     def tearDown(self):
         self.skip_kernel_validation_patch.stop()
         super().tearDown()
+
+    def _unraisablehook(self, unraisable):
+        # keep only the text: the traceback would keep its objects alive, and
+        # cleanup_gc() would report them as leaked
+        self._unraisable.append(
+            "{}: {!r}\n{}".format(
+                unraisable.err_msg or "Exception ignored in",
+                unraisable.object,
+                "".join(
+                    traceback.format_exception(
+                        unraisable.exc_type,
+                        unraisable.exc_value,
+                        unraisable.exc_traceback,
+                    )
+                ),
+            )
+        )
+
+    def cleanup_unraisable(self):
+        sys.unraisablehook = self._unraisablehook_original
+        if self._unraisable:
+            self.fail(
+                "Unraisable exception during the test:\n"
+                + "\n".join(self._unraisable)
+            )
 
     def cleanup_gc(self):
         # remove cached references to Qubes() object
