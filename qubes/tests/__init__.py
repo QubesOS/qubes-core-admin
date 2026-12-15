@@ -961,6 +961,11 @@ class SystemTestCase(QubesTestCase):
         for server in self.qubesd:
             for sock in server.sockets:
                 os.unlink(sock.getsockname())
+        # let connections already accepted get their transport before close(),
+        # see python/cpython#109564
+        for _ in range(2):
+            self.loop.run_until_complete(asyncio.sleep(0))
+        for server in self.qubesd:
             server.close()
             # close all existing connections, especially this will interrupt
             # running admin.Events calls, which do keep reference to Qubes() and
