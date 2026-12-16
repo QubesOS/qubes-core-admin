@@ -165,6 +165,9 @@
             {% for assignment in vm.devices.block.get_assigned_devices(True) %}
                 {% for device in assignment.devices %}
                     {% set options = assignment.options %}
+                    {% if device.mode == 'r' %}
+                        {% set options = dict(options, **{'read-only': 'yes'}) %}
+                    {% endif %}
                     {% include 'libvirt/devices/block.xml' %}
                 {% endfor %}
             {% endfor %}
