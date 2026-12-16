@@ -51,6 +51,7 @@ class TestVM(object):
         self.firewall_conf = "test-firewall.xml"
         self.dir_path = "/tmp"
         self.app = TestApp()
+        self.app.domains = [self]
 
     def fire_event(self, event):
         pass
@@ -574,6 +575,7 @@ class TC_10_Firewall(qubes.tests.QubesTestCase):
         self.assertEqual(fw.qdb_entries(), expected_qdb_entries)
 
     def test_006_auto_expire_rules(self):
+        self.vm.app.vmm.offline_mode = False
         fw = qubes.firewall.Firewall(self.vm, True)
         rules = [
             qubes.firewall.Rule(None, action="drop", proto="icmp"),
@@ -583,11 +585,11 @@ class TC_10_Firewall(qubes.tests.QubesTestCase):
                 action="accept",
                 proto="udp",
                 dstports=67,
-                expire=self.loop.time() + 5,
+                expire=int(datetime.datetime.now().timestamp()) + 5,
             ),
             qubes.firewall.Rule(None, action="accept", specialtarget="dns"),
         ]
-        fw.rules = rules
+        fw.rules = list(rules)
         fw.save()
         self.assertEqual(fw.rules, rules)
         self.loop.run_until_complete(asyncio.sleep(3))
@@ -597,7 +599,7 @@ class TC_10_Firewall(qubes.tests.QubesTestCase):
         rules.pop(2)
         self.loop.run_until_complete(asyncio.sleep(3))
         # expect new rules
-        self.assertEqual(fw.rules, rules)
+        self.assertEqual(qubes.firewall.Firewall(self.vm, True).rules, rules)
 
     def test_007_load_v2_empty_dsthost(self):
         xml_txt = """<firewall version="2">
