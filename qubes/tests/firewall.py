@@ -24,6 +24,7 @@ import os
 import asyncio
 import lxml.etree
 import unittest
+import unittest.mock
 
 import qubes.exc
 import qubes.firewall
@@ -599,7 +600,7 @@ class TC_10_Firewall(qubes.tests.QubesTestCase):
         rules.pop(2)
         self.loop.run_until_complete(asyncio.sleep(3))
         # expect new rules
-        self.assertEqual(qubes.firewall.Firewall(self.vm, True).rules, rules)
+        self.assertEqual(fw.rules, rules)
 
     def test_007_load_v2_empty_dsthost(self):
         xml_txt = """<firewall version="2">
@@ -619,3 +620,56 @@ class TC_10_Firewall(qubes.tests.QubesTestCase):
             f.write(xml_txt)
         with self.assertRaises(ValueError):
             qubes.firewall.Firewall(self.vm)
+
+    def test_008_load_auto_expire_rules(self):
+        # saved by a qubesd that stopped before the first rule expired
+        xml_txt = """<firewall version="2">
+            <rules>
+                <rule>
+                    <properties>
+                        <property name="action">accept</property>
+                        <property name="expire">1373300257</property>
+                    </properties>
+                </rule>
+                <rule>
+                    <properties>
+                        <property name="action">drop</property>
+                    </properties>
+                </rule>
+            </rules>
+        </firewall>
+        """
+        with open(os.path.join("/tmp", self.vm.firewall_conf), "w") as f:
+            f.write(xml_txt)
+        self.vm.app.vmm.offline_mode = False
+        rules = [qubes.firewall.Rule(None, action="drop")]
+        with unittest.mock.patch.object(self.vm, "fire_event") as fire_event:
+            fw = qubes.firewall.Firewall(self.vm, True)
+            self.loop.run_until_complete(asyncio.sleep(0))
+        fire_event.assert_called_once_with("firewall-changed")
+        self.assertEqual(fw.rules, rules)
+        self.assertEqual(qubes.firewall.Firewall(self.vm, True).rules, rules)
+
+    def test_009_clone_auto_expire_rules(self):
+        other = qubes.firewall.Firewall(TestVM(), False)
+        other.rules = [
+            qubes.firewall.Rule(None, action="accept", expire=1373300257),
+            qubes.firewall.Rule(None, action="drop"),
+        ]
+        self.vm.app.vmm.offline_mode = False
+        fw = qubes.firewall.Firewall(self.vm, False)
+        with unittest.mock.patch.object(self.vm, "fire_event") as fire_event:
+            fw.clone(other)
+            self.loop.run_until_complete(asyncio.sleep(0))
+        fire_event.assert_called_once_with("firewall-changed")
+        self.assertEqual(fw.rules, [qubes.firewall.Rule(None, action="drop")])
+
+    def test_010_auto_expire_removed_vm(self):
+        fw = qubes.firewall.Firewall(self.vm, True)
+        self.vm.app.domains.remove(self.vm)
+        with unittest.mock.patch.object(self.vm, "fire_event") as fire_event:
+            fw._expire_rules()
+        fire_event.assert_not_called()
+        self.assertFalse(
+            os.path.exists(os.path.join("/tmp", self.vm.firewall_conf))
+        )
