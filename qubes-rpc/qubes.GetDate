@@ -24,6 +24,9 @@ import os
 import subprocess
 import sys
 
+# allow for the 10-second connection timeout of qrexec-client and the answer
+CLOCKVM_TIMEOUT = 20
+
 def main(argv):
     args = len(sys.argv)
     if not (1 <= args <= 2):
@@ -47,7 +50,13 @@ def main(argv):
     else:
         # passthrough request to the clockvm
         p = clockvm.run_service("qubes.GetDate" + arg, stdout=None, stdin=subprocess.DEVNULL)
-        p.wait()
+        try:
+            p.wait(timeout=CLOCKVM_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            print("clockvm timed out", file=sys.stderr)
+            sys.exit(1)
 
 if __name__ == '__main__':
     main(sys.argv)

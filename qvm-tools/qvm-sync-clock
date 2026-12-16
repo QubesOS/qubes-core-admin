@@ -25,6 +25,9 @@ import re
 import subprocess
 from qubesadmin import Qubes
 
+# allow for the 10-second connection timeout of qrexec-client and the answer
+CLOCKVM_TIMEOUT = 20
+
 def main():
     os.environ['LC_ALL'] = 'C'
     if os.geteuid() != 0:
@@ -42,6 +45,14 @@ def main():
         sys.exit(0)
 
     with clockvm.run_service('qubes.GetDate+nanoseconds') as p:
+        # wait first: the read below has no time limit
+        try:
+            p.wait(timeout=CLOCKVM_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            sys.stderr.write('ClockVM {} timed out, aborting!\n'.format(
+                clockvm.name))
+            sys.exit(1)
         untrusted_date_out = p.stdout.read(36)
     try:
         untrusted_date_out.decode('ascii', 'strict')

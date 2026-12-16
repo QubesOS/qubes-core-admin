@@ -1915,6 +1915,7 @@ def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
         "qubes.tests.api_misc",
         "qubes.tests.api_internal",
         "qubes.tests.rpc_import",
+        "qubes.tests.rpc_getdate",
     ):
         tests.addTests(loader.loadTestsFromName(modname))
 
