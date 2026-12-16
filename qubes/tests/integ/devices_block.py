@@ -401,6 +401,7 @@ class AttachMixin:
             self.loop.run_until_complete(
                 self.frontend.run_for_stdio("ls /dev/xvdi")
             )
+            self.assertListedAttachment(self.frontend)
 
         with self.subTest("detach"):
             self.loop.run_until_complete(
@@ -416,6 +417,7 @@ class AttachMixin:
             self.assertIsNone(
                 self.device.data.get("test_frontend_domain", None)
             )
+            self.assertListedAttachment(None)
 
         with self.subTest("reattach"):
             self.loop.run_until_complete(
@@ -426,6 +428,24 @@ class AttachMixin:
             # may raise CalledProcessError
             self.loop.run_until_complete(
                 self.frontend.run_for_stdio("ls /dev/xvdi")
+            )
+            self.assertListedAttachment(self.frontend)
+
+    def assertListedAttachment(self, frontend):
+        """The backend's listing reports the device attached to ``frontend``
+        (None: to nobody), also in its serialized form."""
+        for dev in self.backend.devices["block"]:
+            if dev.port_id == self.device_ident:
+                break
+        else:
+            self.fail("Device {} not listed".format(self.device_ident))
+        self.assertEqual(dev.attachment, frontend)
+        if frontend is None:
+            self.assertNotIn(b"attachment=", dev.serialize())
+        else:
+            self.assertIn(
+                "attachment='{}'".format(frontend.name).encode(),
+                dev.serialize(),
             )
 
 
