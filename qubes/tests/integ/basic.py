@@ -338,6 +338,62 @@ class TC_00_Basic(qubes.tests.SystemTestCase):
             "systemd service not disabled on domain remove",
         )
 
+    async def _test_195_on_domain_shutdown(self, vm, event, **_kwargs):
+        """Simulate domain-shutdown"""
+        # pylint: disable=unused-argument
+        self.log.warning("domain-shutdown called, schedule another shutdown")
+        self.shutdown_event_called += 1
+        self.assertTrue(self.vm.is_halted())
+        self.assertFalse(self.vm.is_running())
+        self.shutdown_wait_task = asyncio.create_task(
+            self.vm.shutdown(wait=True)
+        )
+
+    async def _test_195_on_domain_stopped(self, vm, event, **_kwargs):
+        """Simulate slow domain-stopped"""
+        # pylint: disable=unused-argument
+        self.log.warning("domain-stopped called, sleep a bit")
+        await asyncio.sleep(5)
+
+    def test_195_shutdown_concurrent(self):
+        """
+        Domain shutdown made twice.
+        """
+        # pylint: disable=attribute-defined-outside-init
+        self.shutdown_wait_task = None
+        vmname = self.make_vm_name("appvm")
+        self.shutdown_event_called = 0
+
+        self.vm = self.app.add_new_vm(
+            qubes.vm.appvm.AppVM,
+            name=vmname,
+            template=self.app.default_template,
+            label="red",
+        )
+        self.loop.run_until_complete(self.vm.create_on_disk())
+        self.loop.run_until_complete(self.vm.start())
+        self.vm.add_handler(
+            "domain-shutdown", self._test_195_on_domain_shutdown
+        )
+        self.vm.add_handler("domain-stopped", self._test_195_on_domain_stopped)
+        self.loop.run_until_complete(self.vm.shutdown())
+        for _ in range(10):
+            if self.shutdown_wait_task:
+                break
+            self.loop.run_until_complete(asyncio.sleep(1))
+        else:
+            self.fail("shutdown task not scheduled")
+        with self.assertNotRaises(qubes.exc.QubesVMNotStartedError):
+            self.loop.run_until_complete(self.shutdown_wait_task)
+        self.assertTrue(self.shutdown_wait_task.done())
+        self.assertIsNone(self.shutdown_wait_task.exception())
+        self.shutdown_wait_task = None
+        self.assertEqual(self.shutdown_event_called, 1)
+        self.vm.remove_handler(
+            "domain-shutdown", self._test_195_on_domain_shutdown
+        )
+        self.vm.add_handler("domain-stopped", self._test_195_on_domain_stopped)
+
     async def _test_196_on_domain_shutdown(self, vm, event, **_kwargs):
         """Simulate failure on domain-shutdown"""
         self.log.warning("domain-shutdown called, let's fail")

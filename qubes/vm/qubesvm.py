@@ -32,7 +32,7 @@ import shutil
 import string
 import subprocess
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Awaitable, Any, Literal
 
 import libvirt  # pylint: disable=import-error
@@ -1855,6 +1855,12 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         libvirt_event: int = getattr(libvirt, f"VIR_DOMAIN_EVENT_{event}")
         self.on_libvirt_domain_lifecycle(event=libvirt_event, detail=detail)
 
+    def has_lifecycle_waiter(self, event: LibvirtEvents) -> bool:
+        """
+        Check if state change was already requested.
+        """
+        return bool(self._lifecycle_waiter[event]["waiter"] is not None)
+
     @asynccontextmanager
     async def change_libvirt_state(
         self,
@@ -1869,22 +1875,53 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         to wait indefinitely for an event to arrive, so we force callers to
         specify a timeout.
         """
-        if self._lifecycle_waiter[event]["waiter"] is None:
+        if not self.has_lifecycle_waiter(event=event):
             self._lifecycle_waiter[event][
                 "waiter"
             ] = asyncio.get_running_loop().create_future()
         waiter = self._lifecycle_waiter[event]["waiter"]
-        yield
+        try:
+            yield
+        except Exception as exc:
+            self.end_lifecycle_waiter(event=event, exc=exc)
+            raise
+        if waiter is None or waiter.done():
+            # In case the yield above ends the event.
+            return
         if timeout is None:
             return
+        await self.await_lifecycle_change(event=event, timeout=timeout)
+
+    async def await_lifecycle_change(
+        self,
+        event: LibvirtEvents,
+        timeout: int | float | None = 60,
+    ) -> bool:
+        """
+        If the lifecycle waiter is set, await its completion and returns
+        ``True``, else. If waiter is not set, returns ``False``.
+        """
+        if not self.has_lifecycle_waiter(event=event):
+            return False
+        all_context_managers = self._lifecycle_waiter[event].get("cm", [])
+        waiter = self._lifecycle_waiter[event]["waiter"]
         try:
             async with asyncio.timeout(timeout) as context_manager:
-                self._lifecycle_waiter[event]["cm"] = context_manager
+                if all_context_managers:
+                    context_manager.reschedule(all_context_managers[0].when())
+                else:
+                    self._lifecycle_waiter[event]["cm"] = []
+                self._lifecycle_waiter[event]["cm"].append(context_manager)
                 # The waiter is cached and reused by later calls; shield it
                 # so a timeout or a cancel does not cancel it for them too.
                 await asyncio.shield(waiter)
+        except Exception as exc:
+            self.end_lifecycle_waiter(event=event, exc=exc)
+            raise
         finally:
-            self._lifecycle_waiter[event]["cm"] = None
+            with suppress(ValueError):
+                self._lifecycle_waiter[event]["cm"].remove(context_manager)
+        return True
 
     def extend_lifecycle_waiter(
         self, event: LibvirtEvents, timeout: int | float | None
@@ -1897,13 +1934,14 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         and those might be slow, so we don't want to raise timeout for the
         lifecycle change.
         """
-        if not self._lifecycle_waiter[event].get("cm", None):
+        if not self._lifecycle_waiter[event].get("cm", []):
             return
         if timeout is None:
             deadline = None
         else:
             deadline = asyncio.get_running_loop().time() + timeout
-        self._lifecycle_waiter[event]["cm"].reschedule(deadline)
+        for context_manager in self._lifecycle_waiter[event]["cm"]:
+            context_manager.reschedule(deadline)
 
     def end_lifecycle_waiter(
         self, event: LibvirtEvents, exc: BaseException | None = None
@@ -1912,7 +1950,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         Set power state waiter's result.
         """
         if self._lifecycle_waiter[event]["waiter"] is not None:
-            self._lifecycle_waiter[event]["cm"] = None
+            self._lifecycle_waiter[event]["cm"] = []
             if exc:
                 self._lifecycle_waiter[event]["waiter"].set_exception(exc)
             else:
@@ -2085,6 +2123,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
     async def _domain_stopped_coro(self, detail):
         async with self._domain_stopped_lock:
+
             assert not self._domain_stopped_event_handled
 
             # In case domain stop was triggered outside of qubesd.
@@ -2174,10 +2213,20 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             :py:attr:`shutdown_timeout`
         :raises qubes.exc.QubesVMNotStartedError: \
             when domain is already shut down.
+
+        If shutdown has been called before and not been awaited, and a second
+        call is made with ``wait=False``, the second call will wait for all
+        shutdown event handling to complete.
         """
+        event = "STOPPED"
+        if await self.await_lifecycle_change(event=event):
+            return self
+
         self.log.info("Begin shutting down")
 
         cancelled_start = await self.cancel_start()
+        if await self.await_lifecycle_change(event=event):
+            return self
 
         if self.is_halted():
             if cancelled_start:
@@ -2200,6 +2249,9 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 "domain-shutdown-failed", reason=str(ex)
             )
             raise
+
+        if await self.await_lifecycle_change(event=event):
+            return self
 
         try:
             is_preload = getattr(self, "is_preload", False)
@@ -2225,10 +2277,10 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             timeout = self.shutdown_timeout
 
         try:
-            self._power_state = "Halting"
             try:
+                self._power_state = "Halting"
                 async with self.change_libvirt_state(
-                    event="STOPPED", timeout=timeout
+                    event=event, timeout=timeout
                 ):
                     proc = await asyncio.create_subprocess_exec(
                         *command,
@@ -2275,9 +2327,16 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         :raises qubes.exc.QubesVMNotStartedError: \
             when domain is already shut down.
         """
+        event = "STOPPED"
         self.log.info("Begin kill")
 
+        if await self.await_lifecycle_change(event=event):
+            return
+
         cancelled_start = await self.cancel_start()
+
+        if await self.await_lifecycle_change(event=event):
+            return
 
         if not self.is_running() and not self.is_paused():
             if cancelled_start:
@@ -2290,7 +2349,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
         self._power_state = "Halting"
         try:
-            async with self.change_libvirt_state(event="STOPPED"):
+            async with self.change_libvirt_state(event=event):
                 self.libvirt_domain.destroy()
         except libvirt.libvirtError as e:
             if e.get_error_code() == libvirt.VIR_ERR_OPERATION_INVALID:
@@ -2308,6 +2367,10 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         :raises qubes.exc.QubesVMNotRunningError: \
             when domain is already shut down.
         """
+        event = "PMSUSPENDED"
+        if await self.await_lifecycle_change(event=event):
+            return self
+
         if self.is_suspended():
             return self
 
@@ -2333,8 +2396,12 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                     "anyway",
                     qubes.config.suspend_timeout,
                 )
+
+        if await self.await_lifecycle_change(event=event):
+            return self
+
         try:
-            async with self.change_libvirt_state(event="PMSUSPENDED"):
+            async with self.change_libvirt_state(event=event):
                 self.libvirt_domain.pMSuspendForDuration(
                     libvirt.VIR_NODE_SUSPEND_TARGET_MEM,
                     0,
@@ -2352,6 +2419,9 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
     async def pause(self):
         """Pause (suspend) domain."""
+        event = "SUSPENDED"
+        if await self.await_lifecycle_change(event=event):
+            return self
 
         if self.is_paused():
             return self
@@ -2360,9 +2430,12 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             raise qubes.exc.QubesVMNotRunningError(self)
 
         await self.fire_event_async("domain-pre-paused", pre_event=True)
-        async with self.change_libvirt_state(event="SUSPENDED"):
-            self.libvirt_domain.suspend()
 
+        if await self.await_lifecycle_change(event=event):
+            return self
+
+        async with self.change_libvirt_state(event=event):
+            self.libvirt_domain.suspend()
         return self
 
     async def resume(self):
@@ -2371,6 +2444,9 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         :raises qubes.exc.QubesVMNotSuspendedError: when machine is not paused
         :raises qubes.exc.QubesVMError: when machine is suspended
         """
+        event = "STARTED"
+        if await self.await_lifecycle_change(event=event):
+            return self
 
         if not (self.is_suspended() or self.is_paused()):
             raise qubes.exc.QubesVMNotSuspendedError(self)
@@ -2378,20 +2454,29 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         if self.is_paused():
             return await self.unpause()
 
-        async with self.change_libvirt_state(event="STARTED"):
-            self.libvirt_domain.pMWakeup()
+        if await self.await_lifecycle_change(event=event):
+            return self
 
+        async with self.change_libvirt_state(event=event):
+            self.libvirt_domain.pMWakeup()
         return self
 
     async def unpause(self):
         """Resume (unpause) a domain"""
+        event = "RESUMED"
+        if await self.await_lifecycle_change(event=event):
+            return self
+
         if not self.is_paused():
             raise qubes.exc.QubesVMNotPausedError(self)
 
         await self.fire_event_async("domain-pre-unpaused", pre_event=True)
-        async with self.change_libvirt_state(event="RESUMED"):
-            self.libvirt_domain.resume()
 
+        if await self.await_lifecycle_change(event=event):
+            return self
+
+        async with self.change_libvirt_state(event=event):
+            self.libvirt_domain.resume()
         return self
 
     async def run_service(
