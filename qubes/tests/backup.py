@@ -151,7 +151,7 @@ class TC_10_BackupSplitAndSend(qubes.tests.QubesTestCase):
 
 
 class TC_20_BackupTarget(qubes.tests.QubesTestCase):
-    """Tests for the local backup file on success and failure."""
+    """Tests for the backup target on success and failure."""
 
     def setUp(self):
         super().setUp()
@@ -182,7 +182,25 @@ class TC_20_BackupTarget(qubes.tests.QubesTestCase):
         with unittest.mock.patch.object(
             self.backup, "_wrap_and_send_files", send_files
         ):
-            self.loop.run_until_complete(self.backup.backup_do())
+            task = asyncio.ensure_future(self.backup.backup_do())
+            done, _ = self.loop.run_until_complete(
+                asyncio.wait([task], timeout=10)
+            )
+            if not done:
+                task.cancel()
+                self.loop.run_until_complete(asyncio.wait([task]))
+                self.fail("backup_do() did not end")
+            task.result()
+
+    def set_target_vm(self, *command):
+        """Send the backup to a qube, with *command* in place of its
+        qubes.Backup service."""
+
+        async def run_service(_service, **kwargs):
+            return await asyncio.create_subprocess_exec(*command, **kwargs)
+
+        self.backup.target_vm = unittest.mock.Mock(run_service=run_service)
+        self.backup.target_vm.name = "target"
 
     def test_000_success_renames_file(self):
         """A finished backup renames its .in-progress file to the final name."""
@@ -246,3 +264,17 @@ class TC_20_BackupTarget(qubes.tests.QubesTestCase):
         with self.assertRaises(qubes.exc.QubesException):
             self.run_backup(send_files)
         self.assertEqual(os.listdir(self.target_dir), ["existing"])
+
+    def test_030_target_vm_error(self):
+        """A failing target qube is reported with its error message."""
+        self.set_target_vm(
+            "sh", "-c", "read -r dir; echo No space left >&2; exit 1"
+        )
+
+        async def send_files(_files, _queue):
+            await asyncio.Event().wait()
+
+        with self.assertRaisesRegex(
+            qubes.exc.QubesException, "VM target failed: No space left"
+        ):
+            self.run_backup(send_files)
