@@ -1193,6 +1193,12 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
             )
             self.appvm.debug = not self.appvm.debug
 
+            self.appvm.firewall.rules = []
+            self.assertEqual(
+                dispvm.is_preload_outdated(), {"firewall": ["rules"]}
+            )
+            self.appvm.firewall.load_defaults()
+
             self.assertFalse(dispvm.is_preload_outdated())
             self.appvm_alt.provides_network = True
             self.assertFalse(dispvm.is_preload_outdated())
