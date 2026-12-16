@@ -623,6 +623,9 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
                 differed["volumes_outdated"] = [vol_name]
                 return differed
 
+        if self.firewall != appvm.firewall:
+            differed["firewall"] = ["rules"]
+
         appvm_props = appvm.property_dict()
         props = self.property_dict()
         differed_props = [
