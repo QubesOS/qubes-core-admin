@@ -778,3 +778,14 @@ class NetVMMixin(qubes.events.Emitter):
         if self._firewall is None:
             self._firewall = qubes.firewall.Firewall(self)
         return self._firewall
+
+    @qubes.events.handler("domain-load")
+    def on_domain_load_firewall(self, event):
+        """Load the firewall, to schedule removing its expiring rules"""
+        # pylint: disable=unused-argument
+        try:
+            self.firewall
+        except Exception as e:  # pylint: disable=broad-except
+            # a broken firewall.xml must not prevent qubesd from starting;
+            # the error is raised again when the firewall is used
+            self.log.warning("Cannot load firewall: %s", e)

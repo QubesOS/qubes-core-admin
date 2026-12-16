@@ -480,6 +480,7 @@ class Firewall:
             new_rule.clone_properties(rule)
             rules.append(new_rule)
         self.rules = rules
+        self._schedule_expire_rules()
 
     def load(self):
         """Load firewall settings from a file"""
@@ -499,6 +500,7 @@ class Firewall:
                 )
         else:
             self.load_defaults()
+        self._schedule_expire_rules()
 
     def load_v2(self, xml_root):
         """Load new (Qubes >= 4.0) firewall XML format"""
@@ -508,8 +510,10 @@ class Firewall:
             self.rules.append(rule)
 
     def _expire_rules(self):
-        """Function called to reload expired rules"""
-        self.load()
+        """Function called to remove expired rules"""
+        # check if domain wasn't removed in the meantime
+        if self.vm not in self.vm.app.domains:
+            return
         # this will both save rules skipping those expired and trigger
         # QubesDB update; and possibly schedule another timer
         self.save()
@@ -517,23 +521,19 @@ class Firewall:
     def save(self):
         """Save firewall rules to a file"""
         firewall_conf = os.path.join(self.vm.dir_path, self.vm.firewall_conf)
-        nearest_expire = None
 
         xml_root = lxml.etree.Element("firewall", version=str(2))
 
         xml_rules = lxml.etree.Element("rules")
+        rules = []
         for rule in self.rules:
-            if rule.expire:
-                if rule.expire and rule.expire.expired:
-                    continue
-                if (
-                    nearest_expire is None
-                    or rule.expire.datetime < nearest_expire
-                ):
-                    nearest_expire = rule.expire.datetime
+            if rule.expire and rule.expire.expired:
+                continue
+            rules.append(rule)
             xml_rule = lxml.etree.Element("rule")
             xml_rule.append(rule.xml_properties())
             xml_rules.append(xml_rule)
+        self.rules = rules
 
         xml_root.append(xml_rules)
 
@@ -550,7 +550,16 @@ class Firewall:
             raise qubes.exc.QubesException(msg)
 
         self.vm.fire_event("firewall-changed")
+        self._schedule_expire_rules()
 
+    def _schedule_expire_rules(self):
+        """Schedule _expire_rules() for the nearest rule expiration"""
+        # this includes rules that expired while qubesd was not running: the
+        # delay is negative then, so they are removed right away
+        nearest_expire = min(
+            (rule.expire.datetime for rule in self.rules if rule.expire),
+            default=None,
+        )
         if nearest_expire and not self.vm.app.vmm.offline_mode:
             loop = asyncio.get_event_loop()
             # by documentation call_at use loop.time() clock, which not
