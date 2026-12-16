@@ -278,3 +278,40 @@ class TC_20_BackupTarget(qubes.tests.QubesTestCase):
             qubes.exc.QubesException, "VM target failed: No space left"
         ):
             self.run_backup(send_files)
+
+    def test_031_target_vm_source_error(self):
+        """A source error ends a backup to a qube and is reported."""
+        self.set_target_vm("cat")
+
+        async def send_files(_files, _queue):
+            raise qubes.exc.QubesException("source failed")
+
+        with self.assertRaisesRegex(
+            qubes.exc.QubesException, "^source failed$"
+        ):
+            self.run_backup(send_files)
+
+    def test_032_target_vm_cancel(self):
+        """A cancelled backup to a qube ends."""
+        self.set_target_vm("cat")
+        started = asyncio.Event()
+
+        async def send_files(_files, _queue):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def cancel_backup():
+            task = asyncio.ensure_future(self.backup.backup_do())
+            try:
+                await started.wait()
+            finally:
+                task.cancel()
+            await task
+
+        with unittest.mock.patch.object(
+            self.backup, "_wrap_and_send_files", send_files
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                self.loop.run_until_complete(
+                    asyncio.wait_for(cancel_backup(), 10)
+                )
