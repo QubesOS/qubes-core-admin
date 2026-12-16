@@ -144,6 +144,7 @@ class TestApp(object):
         )
         self.domains = TestApp.Domains()
         self.vmm = mock.Mock()
+        self.vmm.offline_mode = False
 
 
 class TestDeviceCollection(object):
@@ -207,12 +208,12 @@ class TestVM(qubes.tests.TestEmitter):
         return self.name
 
 
-def get_qdb(mode):
+def get_qdb(mode, port_id="sda"):
     result = {
-        "/qubes-block-devices/sda": b"",
-        "/qubes-block-devices/sda/desc": b"Test device",
-        "/qubes-block-devices/sda/size": b"1024000",
-        "/qubes-block-devices/sda/mode": mode.encode(),
+        "/qubes-block-devices/{}".format(port_id): b"",
+        "/qubes-block-devices/{}/desc".format(port_id): b"Test device",
+        "/qubes-block-devices/{}/size".format(port_id): b"1024000",
+        "/qubes-block-devices/{}/mode".format(port_id): mode.encode(),
     }
     return result
 
