@@ -20,12 +20,14 @@
 
 # pylint: disable=protected-access
 
+import tempfile
 import unittest
 from unittest import mock
 
 import asyncio
 
 import qubes.events
+import qubes.firewall
 import qubes.vm.dispvm
 import qubes.vm.appvm
 import qubes.vm.templatevm
@@ -1140,6 +1142,20 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
             self.loop.run_until_complete(dispvm._update_ephemeral_storage())
         self.assertNotIn("private-changes", dispvm.volumes)
         self.assertFalse(dispvm.volumes["root"].rw)
+
+    def test_034_inherited_firewall_saved(self):
+        """Rules of the disposable template are still there after a reload"""
+        self.appvm.template_for_dispvms = True
+        with tempfile.TemporaryDirectory() as base_dir, mock.patch(
+            "qubes.config.qubes_base_dir", base_dir
+        ):
+            self.appvm.firewall.rules = [
+                qubes.firewall.Rule(None, action="drop")
+            ]
+            dispvm = self._create_dispvm()
+            self.assertEqual(
+                qubes.firewall.Firewall(dispvm).rules, self.appvm.firewall.rules
+            )
 
     @mock.patch("os.symlink")
     @mock.patch("os.makedirs")
