@@ -164,6 +164,32 @@ class TC_00_RestoreInDispVM(qubes.tests.integ.backup.BackupTestsMixin):
                 if volume.save_on_stop:
                     self.assertEqual(volume.pool, self.pool.name)
 
+    def test_020_restore_missing_template(self):
+        self.loop.run_until_complete(self.backupvm.start())
+        vm_name = self.make_vm_name("custom")
+        vms = self.create_backup_vms()
+        vm = self.app.domains[vm_name]
+        try:
+            self.fill_image_vm(vm, "private", 1024 * 1024)
+            orig_hashes = self.vm_checksum([vm])
+            # the template of this qube is left out of the backup
+            self.make_backup(
+                [vm],
+                target="dd of=/var/tmp/backup-test",
+                target_vm=self.backupvm,
+            )
+            self.remove_vms(reversed(vms))
+        finally:
+            del vms, vm
+        self.restore_backup(
+            source="dd if=/var/tmp/backup-test",
+            appvm=self.backupvm.name,
+            options={"ignore_missing": True},
+        )
+        restored_vm = self.app.domains[vm_name]
+        self.assertEqual(restored_vm.template, self.app.default_template)
+        self.assertEqual(self.vm_checksum([restored_vm]), orig_hashes)
+
 
 def create_testcases_for_templates():
     return qubes.tests.create_testcases_for_templates(

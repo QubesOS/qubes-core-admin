@@ -13,6 +13,9 @@ admin.vm.List                              *   @tag:backup-restore-mgmt dom0    
 admin.vm.List                              *   @tag:backup-restore-mgmt @anyvm               allow target=dom0
 admin.vm.property.Get  +provides_network       @tag:backup-restore-mgmt @anyvm               allow target=dom0
 admin.vm.property.Get  +template_for_dispvms   @tag:backup-restore-mgmt @anyvm               allow target=dom0
+## Allow checking the default templates, to replace missing ones
+admin.property.Get     +default_template       @tag:backup-restore-mgmt dom0                 allow target=dom0
+admin.property.Get     +default_dispvm         @tag:backup-restore-mgmt dom0                 allow target=dom0
 
 ## Allow it to configure just created qubes
 admin.vm.feature.Set            *   @tag:backup-restore-mgmt @tag:backup-restore-in-progress allow target=dom0
