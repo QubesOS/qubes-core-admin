@@ -955,7 +955,11 @@ class Backup:
             try:
                 await inner_archive_task
             except:
-                await to_send.put(QUEUE_ERROR)
+                # a failed send_task takes nothing more off a full queue
+                put_task = asyncio.ensure_future(to_send.put(QUEUE_ERROR))
+                asyncio.ensure_future(
+                    self._cancel_on_error(send_task, put_task)
+                )
                 # in fact we may be handling CancelledError, induced by
                 # exception in send_task or vmproc_task (and propagated by
                 # self._cancel_on_error call above); in such a case this
