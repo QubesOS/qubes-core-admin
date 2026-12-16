@@ -73,6 +73,7 @@ class TC_00_API_Misc(qubes.tests.QubesTestCase):
             is_running=mock.Mock(),
             get_power_state=mock.Mock(),
             remove_preload_excess=mock.Mock(),
+            firewall=mock.Mock(rules=[]),
         )
         vm.features.check_with_template.side_effect = features.get
         vm.features.get.side_effect = features.get
