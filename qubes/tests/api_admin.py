@@ -1873,6 +1873,18 @@ netvm default=True type=vm \n"""
             after_connect,
         )
 
+    def test_278_events_skip_features_request(self):
+        send_event = unittest.mock.Mock(spec=[])
+        dispatcher = qubes.api.admin.QubesMgmtEventsDispatcher([], send_event)
+        dispatcher.vm_handler(
+            self.vm, "features-request", untrusted_features={"x": "1"}
+        )
+        dispatcher.vm_handler(self.vm, "test-event", arg1="abc")
+        self.assertEqual(
+            send_event.mock_calls,
+            [unittest.mock.call(self.vm, "test-event", arg1="abc")],
+        )
+
     def test_280_feature_list(self):
         self.vm.features["test-feature"] = "some-value"
         value = self.call_mgmt_func(b"admin.vm.feature.List", b"test-vm1")
