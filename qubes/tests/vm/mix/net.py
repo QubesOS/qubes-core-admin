@@ -405,6 +405,29 @@ class TC_00_NetVMMixin(
                 mock_vmm.is_xen = True
                 self.loop.run_until_complete(vm.netvm.shutdown())
 
+    @patch("qubes.vm.qubesvm.QubesVM.is_halted", return_value=False)
+    def test_190_start_with_ip_in_use(self, mock_halted):
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        other = self.nonetvm
+        vm.fire_event("domain-pre-start", pre_event=True)
+        other.ip = vm.ip
+        with self.assertRaises(qubes.exc.QubesVMError):
+            vm.fire_event("domain-pre-start", pre_event=True)
+        del other.ip
+        vm.ip6 = other.ip6 = "abcd:efff::1"
+        with self.assertRaises(qubes.exc.QubesVMError):
+            vm.fire_event("domain-pre-start", pre_event=True)
+        # a halted qube may have the same address
+        mock_halted.return_value = True
+        vm.fire_event("domain-pre-start", pre_event=True)
+        # so may a qube behind another netvm
+        mock_halted.return_value = False
+        other.netvm = self.netvm2
+        vm.fire_event("domain-pre-start", pre_event=True)
+        # a qube without a netvm
+        self.netvm1.fire_event("domain-pre-start", pre_event=True)
+
     def test_200_vmid_to_ipv4(self):
         testcases = (
             (1, "0.1"),
