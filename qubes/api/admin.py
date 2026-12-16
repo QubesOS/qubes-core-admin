@@ -1426,8 +1426,11 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         active = True
         if "+" in self.arg:
             untrusted_feature, untrusted_options = self.arg.split("+", 1)
-            if untrusted_options == "deferred":
-                active = False
+            self.enforce(
+                untrusted_options == "deferred",
+                reason="Option must match: deferred",
+            )
+            active = False
         else:
             untrusted_feature = self.arg
         return untrusted_feature, active
