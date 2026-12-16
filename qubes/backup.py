@@ -959,10 +959,9 @@ class Backup:
                 # in fact we may be handling CancelledError, induced by
                 # exception in send_task or vmproc_task (and propagated by
                 # self._cancel_on_error call above); in such a case this
-                # await will raise exception, covering CancelledError -
-                # this is intended behaviour
-                if vmproc_task:
-                    await vmproc_task
+                # await, or the one on vmproc_task in the finally block (after
+                # closing the target's stdin), will raise exception, covering
+                # CancelledError - this is intended behaviour
                 await send_task
                 raise
 
