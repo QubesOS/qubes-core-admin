@@ -227,6 +227,27 @@ class TC_20_NonAudio(TC_00_AppVMMixin):
             p.terminate()
             self.loop.run_until_complete(p.wait())
 
+    def test_013_glx_software_rendering(self):
+        """GLX works without a GPU, using Mesa's software renderer
+
+        Regression test for QubesOS/qubes-issues#9438: Mesa 24.2.0 and
+        24.2.1 broke the swrast GLX fallback that the qube's X server uses.
+        """
+        self.loop.run_until_complete(self.testvm1.start())
+        self.loop.run_until_complete(self.wait_for_session(self.testvm1))
+        try:
+            self.loop.run_until_complete(
+                self.testvm1.run_for_stdio("command -v glxinfo")
+            )
+        except subprocess.CalledProcessError:
+            self.skipTest("glxinfo not installed in the template")
+
+        # glxinfo can exit successfully even when it finds no GLX visual.
+        stdout, stderr = self.loop.run_until_complete(
+            self.testvm1.run_for_stdio("glxinfo -B")
+        )
+        self.assertIn(b"OpenGL renderer string:", stdout, stderr)
+
     def test_100_qrexec_filecopy(self):
         self.loop.run_until_complete(
             asyncio.gather(self.testvm1.start(), self.testvm2.start())
