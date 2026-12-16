@@ -2591,6 +2591,50 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
             },
         )
 
+    def test_617_libvirt_xml_required_block_read_only(self):
+        """A required device in mode r is read-only, whatever its options"""
+        dom0 = qubes.vm.adminvm.AdminVM(self.app, None)
+        dom0._qdb_connection = TestQubesDB(
+            {
+                "/qubes-block-devices/sda/mode": b"r",
+                "/qubes-block-devices/sda/parent": b"",
+                "/qubes-block-devices/sdb/mode": b"r",
+                "/qubes-block-devices/sdb/parent": b"",
+                "/qubes-block-devices/sdc/mode": b"w",
+                "/qubes-block-devices/sdc/parent": b"",
+            }
+        )
+        self.get_vm("dom0", vm=dom0)
+        vm = self.get_vm()
+        vm.virt_mode = "hvm"
+        dom0.events_enabled = True
+        self.app.vmm.offline_mode = False
+        for port_id, options in (
+            ("sda", {}),
+            ("sdb", {"read-only": "no"}),
+            ("sdc", {}),
+        ):
+            dev = qubes.device_protocol.DeviceAssignment.new(
+                dom0, port_id, "block", options=options, mode="required"
+            )
+            self.loop.run_until_complete(vm.devices["block"].assign(dev))
+        libvirt_xml = lxml.etree.XML(vm.create_config_file())
+        read_only = {
+            disk.find("source").get("dev"): disk.find("readonly") is not None
+            for disk in libvirt_xml.findall("devices/disk")
+        }
+        self.assertEqual(
+            read_only,
+            {"/dev/sda": True, "/dev/sdb": True, "/dev/sdc": False},
+        )
+        self.assertEqual(
+            {
+                assignment.port_id: assignment.options
+                for assignment in vm.devices["block"].get_assigned_devices()
+            },
+            {"sda": {}, "sdb": {"read-only": "no"}, "sdc": {}},
+        )
+
     @unittest.mock.patch("qubes.utils.get_timezone")
     @unittest.mock.patch("qubes.utils.urandom")
     @unittest.mock.patch("qubes.vm.qubesvm.QubesVM.untrusted_qdb")
