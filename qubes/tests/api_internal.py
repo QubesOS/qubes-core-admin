@@ -219,6 +219,38 @@ class TC_00_API_Misc(qubes.tests.QubesTestCase):
         )
         self.assertNotIn(("resume", (), {}), paused_vm.mock_calls)
 
+    def test_002_suspend_post_expire_firewall_rules(self):
+        plain_vm = self.create_mockvm()
+        plain_vm.get_power_state.return_value = "Paused"
+        plain_vm.firewall.rules = [mock.Mock(expire=None)]
+
+        expiring_vm = self.create_mockvm()
+        expiring_vm.get_power_state.return_value = "Paused"
+        expiring_vm.firewall.rules = [
+            mock.Mock(expire=None),
+            mock.Mock(expire="2099450306"),
+        ]
+
+        saved_when_resumed = []
+        plain_vm.resume.side_effect = lambda: saved_when_resumed.append(
+            expiring_vm.firewall.save.called
+        )
+
+        self.domains.update({"plain": plain_vm, "expiring": expiring_vm})
+
+        with mock.patch.object(
+            qubes.api.internal,
+            "PREVIOUSLY_PAUSED",
+            "/tmp/qubes-previously-paused.tmp",
+        ):
+            ret = self.call_mgmt_func(b"internal.SuspendPost")
+        self.assertIsNone(ret)
+        expiring_vm.firewall.save.assert_called_once_with()
+        plain_vm.firewall.save.assert_not_called()
+        expiring_vm.resume.assert_awaited_once_with()
+        # the first qube runs again only after the later one was saved
+        self.assertEqual(saved_when_resumed, [True])
+
     def test_010_get_system_info(self):
         self.dom0.name = "dom0"
         self.dom0.features = {}
