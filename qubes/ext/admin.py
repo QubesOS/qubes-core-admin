@@ -228,7 +228,11 @@ class AdminExtension(qubes.ext.Extension):
     def on_tag_add(self, vm, event, tag, **kwargs):
         """Add extra tags based on creators 'tag-created-vm-with' feature"""
         # pylint: disable=unused-argument
-        created_by = vm.app.domains[tag.partition("created-by-")[2]]
+        try:
+            created_by = vm.app.domains[tag.partition("created-by-")[2]]
+        except KeyError:
+            # the tag outlives the qube it names
+            return
         tag_with = created_by.features.get("tag-created-vm-with", "")
         for tag_with_single in tag_with.split():
             vm.tags.add(tag_with_single)
