@@ -338,6 +338,41 @@ class TC_00_Basic(qubes.tests.SystemTestCase):
             "systemd service not disabled on domain remove",
         )
 
+    async def _test_195_on_domain_shutdown(self, vm, event, **_kwargs):
+        """Simulate slow domain-shutdown"""
+        self.log.warning("domain-shutdown called, let's sleep a bit")
+        self.shutdown_event_called += 1
+        await asyncio.sleep(5)
+
+    def test_195_shutdown_concurrent(self):
+        """
+        Domain shutdown made twice.
+        """
+        # pylint: disable=attribute-defined-outside-init
+        vmname = self.make_vm_name("appvm")
+        self.shutdown_event_called = 0
+
+        self.vm = self.app.add_new_vm(
+            qubes.vm.appvm.AppVM,
+            name=vmname,
+            template=self.app.default_template,
+            label="red",
+        )
+        self.loop.run_until_complete(self.vm.create_on_disk())
+        self.loop.run_until_complete(self.vm.start())
+        self.vm.add_handler(
+            "domain-shutdown", self._test_195_on_domain_shutdown
+        )
+        self.loop.run_until_complete(self.vm.shutdown())
+        self.assertTrue(self.vm.is_halted())
+        self.assertFalse(self.vm.is_running())
+        with self.assertNotRaises(qubes.exc.QubesVMNotStartedError):
+            self.loop.run_until_complete(self.vm.shutdown(wait=True))
+        self.assertEqual(self.shutdown_event_called, 1)
+        self.vm.remove_handler(
+            "domain-shutdown", self._test_195_on_domain_shutdown
+        )
+
     async def _test_196_on_domain_shutdown(self, vm, event, **_kwargs):
         """Simulate failure on domain-shutdown"""
         self.log.warning("domain-shutdown called, let's fail")

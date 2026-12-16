@@ -3110,7 +3110,9 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         mock_proc.wait.return_value = mock_proc.returncode
         mock_async_sub.return_value = mock_proc
         with unittest.mock.patch.object(vm.app, "vmm") as mock_vmm:
+            mock_async_sub.reset_mock()
             with self.subTest("xen"):
+                vm.end_lifecycle_waiter(event="STOPPED")
                 mock_vmm.is_xen = True
                 self.loop.run_until_complete(vm.shutdown())
                 mock_async_sub.assert_called_once_with(
@@ -3125,6 +3127,8 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 
             mock_async_sub.reset_mock()
             with self.subTest("xen-fail"):
+                vm.end_lifecycle_waiter(event="STOPPED")
+                mock_vmm.is_xen = True
                 mock_proc.communicate.return_value = (b"Oh no (xen)", None)
                 mock_proc.returncode = 1
                 mock_vmm.is_xen = True
@@ -3133,6 +3137,7 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 
             mock_async_sub.reset_mock()
             with self.subTest("not-xen"):
+                vm.end_lifecycle_waiter(event="STOPPED")
                 mock_proc.returncode = 0
                 uri = "kvm:///"
                 mock_vmm.is_xen = False
@@ -3151,6 +3156,7 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 
             mock_async_sub.reset_mock()
             with self.subTest("not-xen-fail"):
+                vm.end_lifecycle_waiter(event="STOPPED")
                 mock_proc.communicate.return_value = (b"Oh no (not-xen)", None)
                 mock_proc.returncode = 1
                 uri = "kvm:///"
@@ -3161,6 +3167,7 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 
             mock_async_sub.reset_mock()
             with self.subTest("skip-fail-domain-halted"):
+                vm.end_lifecycle_waiter(event="STOPPED")
                 mock_proc.communicate.return_value = (
                     b"Oh no (xen-fail-and-halt)",
                     None,
@@ -3170,6 +3177,37 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
                 vm.is_halted = unittest.mock.Mock(side_effect=[False, True])
                 self.loop.run_until_complete(vm.shutdown())
                 vm.is_halted = orig_is_halted
+
+            def _on_domain_shutdown(vm, event, **kwargs):
+                vm.shutdown_event_called += 1
+
+            mock_async_sub.reset_mock()
+            with self.subTest("wait-on-existing-shutdown"):
+                # domain-load set's these _domain_stopped_*
+                vm._domain_stopped_event_received = False
+                vm._domain_stopped_event_handled = False
+                vm.shutdown_event_called = 0
+                vm.add_handler("domain-shutdown", _on_domain_shutdown)
+                vm.end_lifecycle_waiter(event="STOPPED")
+                mock_vmm.is_xen = True
+                mock_proc.communicate.return_value = (b"", None)
+                mock_proc.returncode = 0
+                self.assertEqual(vm.shutdown_event_called, 0)
+                self.loop.run_until_complete(vm.shutdown())
+                self.assertEqual(vm.shutdown_event_called, 0)
+                # Libvirt isn't running on unit tests.
+                vm.on_libvirt_domain_lifecycle(
+                    event=libvirt.VIR_DOMAIN_EVENT_STOPPED,
+                    detail=libvirt.VIR_DOMAIN_EVENT_STOPPED_SHUTDOWN,
+                )
+                self.assertEqual(vm.shutdown_event_called, 0)
+                mock_running.return_value = False
+                mock_halted.return_value = True
+                self.loop.run_until_complete(vm.shutdown(wait=True))
+                self.assertEqual(vm.shutdown_event_called, 1)
+            vm.remove_handler("domain-shutdown", _on_domain_shutdown)
+            mock_running.return_value = True
+            mock_halted.return_value = False
 
     @unittest.mock.patch("asyncio.create_subprocess_exec")
     def test_700_run_service(self, mock_subprocess):
@@ -4044,6 +4082,22 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
             async with asyncio.timeout(1):
                 async with vm.change_libvirt_state(event="LIFE", timeout=None):
                     pass
+
+        with self.subTest("Request is made twice"):
+
+            async def end_waiter():
+                vm.end_lifecycle_waiter(event="LIFE")
+
+            vm._lifecycle_waiter["LIFE"]["waiter"] = None
+            async with asyncio.timeout(1):
+                async with vm.change_libvirt_state(event="LIFE", timeout=None):
+                    pass
+                end_task = asyncio.create_task(end_waiter())
+                self.assertIsNotNone(vm._lifecycle_waiter["LIFE"]["waiter"])
+                async with vm.change_libvirt_state(event="LIFE", timeout=0.5):
+                    pass
+                self.assertTrue(end_task.done())
+                self.assertIsNone(vm._lifecycle_waiter["LIFE"]["waiter"])
 
     def test_830_start_failed_reason_ascii(self):
         """Non-ASCII characters in a start failure reason are escaped."""
