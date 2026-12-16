@@ -2631,6 +2631,15 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
             payload.decode()
         )
 
+        # Empty note (qvm-notes --delete)
+        payload = b""
+        self.call_mgmt_func(
+            b"admin.vm.notes.Set",
+            b"test-vm1",
+            payload=payload,
+        )
+        self.app.domains["test-vm1"].set_notes.assert_called_with("")
+
         # Note with new-line & tab characters
         payload = b"def python_example_function():\n\tpass"
         self.call_mgmt_func(
@@ -4044,6 +4053,16 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         )
         self.vm.firewall.save.assert_not_called()
         self.app.save.assert_not_called()
+
+    def test_587_firewall_set_empty(self):
+        self.vm.firewall.save = unittest.mock.Mock()
+        value = self.call_mgmt_func(
+            b"admin.vm.firewall.Set", b"test-vm1", b"", b""
+        )
+        self.assertIsNone(value)
+        self.assertEqual(self.vm.firewall.rules, [])
+        self.assertTrue(self.vm.firewall.save.called)
+        self.assertFalse(self.app.save.called)
 
     def test_590_firewall_reload(self):
         self.vm.firewall.save = unittest.mock.Mock()
