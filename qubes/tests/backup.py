@@ -315,3 +315,20 @@ class TC_20_BackupTarget(qubes.tests.QubesTestCase):
                 self.loop.run_until_complete(
                     asyncio.wait_for(cancel_backup(), 10)
                 )
+
+    def test_040_write_error_full_queue(self):
+        """A write error is reported even when the send queue is full."""
+        self.backup.target_dir = "/dev/full"
+
+        async def send_files(_files, queue):
+            # one chunk for the sender and a full queue, then the source fails
+            for i in range(queue.maxsize + 1):
+                name = "chunk.{}".format(i)
+                open(os.path.join(self.backup.tmpdir, name), "wb").close()
+                await queue.put(name)
+            raise qubes.exc.QubesException("source failed")
+
+        with self.assertRaisesRegex(
+            qubes.exc.QubesException, "Failed to write the backup"
+        ):
+            self.run_backup(send_files)
