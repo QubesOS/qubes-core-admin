@@ -288,6 +288,11 @@ class TC_00_Block(qubes.tests.QubesTestCase):
         )
         self.assertEqual(device_info.device_node, "/dev/sda")
 
+        front.libvirt_domain.XMLDesc.return_value = domain_xml_template.format(
+            ""
+        )
+        self.assertIsNone(device_info.attachment)
+
     def test_001_device_get_other_node(self):
         vm = TestVM(
             {
@@ -422,8 +427,10 @@ class TC_00_Block(qubes.tests.QubesTestCase):
 
     def test_011_devices_list_empty(self):
         vm = TestVM({})
+        vm.app.domains["test-vm"] = vm
         devices = sorted(list(self.ext.on_device_list_block(vm, "")))
         self.assertEqual(len(devices), 0)
+        vm.libvirt_domain.XMLDesc.assert_not_called()
 
     def test_012_devices_list_invalid_ident(self):
         vm = TestVM(
@@ -468,6 +475,66 @@ class TC_00_Block(qubes.tests.QubesTestCase):
         device_info = self.ext.device_get(vm, "sda")
         self.assertEqual(device_info.parent_device, parent)
         self.assertEqual(device_info.device_id, "0000:0000::?******:_1.0_")
+
+    def test_014_devices_list_attachments(self):
+        def attached_disk(backend, port_id, frontend_dev):
+            return """
+            <disk type="block" device="disk">
+                <driver name="phy" />
+                <source dev="/dev/{port_id}" />
+                <target dev="{frontend_dev}" />
+                <backenddomain name="{backend}" />
+            </disk>
+            """.format(
+                backend=backend, port_id=port_id, frontend_dev=frontend_dev
+            )
+
+        qdb = {}
+        for port_id in ("sda", "sdb", "sdc"):
+            qdb.update(get_qdb("w", port_id))
+        vm = TestVM(qdb, domain_xml=domain_xml_template.format(""))
+        other = TestVM(
+            get_qdb("w"),
+            domain_xml=domain_xml_template.format(""),
+            name="other-vm",
+        )
+        dom0 = TestVM(
+            {}, name="dom0", domain_xml=domain_xml_template.format("")
+        )
+        front1 = TestVM(
+            {},
+            domain_xml=domain_xml_template.format(
+                attached_disk("test-vm", "sda", "xvdi")
+            ),
+            name="front1",
+        )
+        front2 = TestVM(
+            {},
+            domain_xml=domain_xml_template.format(
+                attached_disk("test-vm", "sdc", "xvdi")
+                + attached_disk("other-vm", "sda", "xvdj")
+            ),
+            name="front2",
+        )
+        vm.app.domains[0] = dom0
+        for domain in (vm, other, front1, front2):
+            vm.app.domains[domain.name] = domain
+        for domain in (dom0, vm, other, front1, front2):
+            domain.app = vm.app
+
+        devices = {
+            dev.port_id: dev for dev in self.ext.on_device_list_block(vm, "")
+        }
+        self.assertEqual(devices["sda"].attachment, front1)
+        self.assertIsNone(devices["sdb"].attachment)
+        self.assertEqual(devices["sdc"].attachment, front2)
+        self.assertIn(b"attachment='front1'", devices["sda"].serialize())
+        self.assertNotIn(b"attachment=", devices["sdb"].serialize())
+        for domain in (dom0, vm, other, front1, front2):
+            self.assertEqual(domain.libvirt_domain.XMLDesc.call_count, 1)
+
+        (other_sda,) = self.ext.on_device_list_block(other, "")
+        self.assertEqual(other_sda.attachment, front2)
 
     def test_020_find_unused_frontend(self):
         vm = TestVM({}, domain_xml=domain_xml_template.format(""))
