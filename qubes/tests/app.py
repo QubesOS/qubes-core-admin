@@ -24,6 +24,7 @@ import os
 import tempfile
 from unittest import mock
 
+import libvirt
 import lxml.etree
 
 import qubes
@@ -1501,6 +1502,110 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
             self.app.default_netvm = netvm
             mock_detach.assert_not_called()
             mock_attach.assert_called()
+
+        self.app.default_netvm = None
+
+    def _add_netvm(self, name):
+        return self.app.add_new_vm(
+            "AppVM",
+            name=name,
+            template=self.template,
+            label="red",
+            provides_network=True,
+            netvm=None,
+        )
+
+    def test_210_default_netvm_set_same(self):
+        netvm = self._add_netvm("netvm1")
+        self.app.default_netvm = netvm
+        with (
+            mock.patch("qubes.vm.qubesvm.QubesVM.is_running", lambda x: True),
+            mock.patch(
+                "qubes.vm.mix.net.NetVMMixin.attach_network"
+            ) as mock_attach,
+            mock.patch(
+                "qubes.vm.mix.net.NetVMMixin.detach_network", autospec=True
+            ) as mock_detach,
+        ):
+            self.app.default_netvm = netvm
+            detached = [call.args[0] for call in mock_detach.call_args_list]
+            self.assertNotIn(self.appvm, detached)
+            mock_attach.assert_not_called()
+
+        self.app.default_netvm = None
+
+    def test_211_default_netvm_change_refused(self):
+        netvm1 = self._add_netvm("netvm1")
+        netvm2 = self._add_netvm("netvm2")
+        refusing_vm = self.app.add_new_vm(
+            "AppVM", name="test-vm", template=self.template, label="red"
+        )
+        self.app.default_netvm = netvm1
+
+        def refuse(subject, event, **kwargs):
+            # pylint: disable=unused-argument
+            raise qubes.exc.QubesValueError("refused")
+
+        refusing_vm.add_handler("property-pre-set:netvm", refuse)
+        self.addCleanup(
+            refusing_vm.remove_handler, "property-pre-set:netvm", refuse
+        )
+        with (
+            mock.patch("qubes.vm.qubesvm.QubesVM.is_running", lambda x: True),
+            mock.patch(
+                "qubes.vm.qubesvm.QubesVM.is_paused",
+                lambda vm: vm is self.appvm_alt,
+            ),
+            mock.patch(
+                "qubes.vm.mix.net.NetVMMixin.detach_network"
+            ) as mock_detach,
+        ):
+            with self.assertRaises(qubes.exc.QubesValueError):
+                self.app.default_netvm = netvm2
+            mock_detach.assert_not_called()
+
+        self.assertIs(self.appvm.netvm, netvm1)
+        self.assertNotIn("deferred-netvm-original", self.appvm_alt.features)
+
+    def test_212_default_netvm_change_network_error(self):
+        netvm1 = self._add_netvm("netvm1")
+        netvm2 = self._add_netvm("netvm2")
+
+        def fail(vm):
+            if vm is self.appvm_alt:
+                raise libvirt.libvirtError("test")
+
+        for method in ("detach_network", "attach_network"):
+            self.app.default_netvm = netvm1
+            with self.subTest(method):
+                with (
+                    mock.patch(
+                        "qubes.vm.qubesvm.QubesVM.is_running", lambda x: True
+                    ),
+                    mock.patch.multiple(
+                        "qubes.vm.mix.net.NetVMMixin",
+                        autospec=True,
+                        attach_network=mock.DEFAULT,
+                        detach_network=mock.DEFAULT,
+                    ) as mocks,
+                    self.assertLogs("vm", "WARNING") as logs,
+                ):
+                    mocks[method].side_effect = fail
+                    self.app.default_netvm = netvm2
+
+                self.assertIs(self.app.default_netvm, netvm2)
+                attached = [
+                    call.args[0]
+                    for call in mocks["attach_network"].call_args_list
+                ]
+                if method == "detach_network":
+                    self.assertEqual(attached, [self.appvm])
+                else:
+                    self.assertEqual(attached, [self.appvm_alt, self.appvm])
+                self.assertEqual(
+                    [record.name for record in logs.records],
+                    [self.appvm_alt.log.name],
+                )
 
         self.app.default_netvm = None
 
