@@ -839,7 +839,7 @@ class VMCollection:
             return self._dict[key]
 
         if isinstance(key, str):
-            for vm in self:
+            for vm in self._dict.values():
                 if vm.name == key:
                     return vm
             raise KeyError(key)
@@ -869,7 +869,10 @@ class VMCollection:
             self._recent_dispids[getattr(vm, "dispid")] = int(time.monotonic())
 
     def __contains__(self, key):
-        return any((key in (vm, vm.qid, vm.name, vm.uuid)) for vm in self)
+        return any(
+            (key in (vm, vm.qid, vm.name, vm.uuid))
+            for vm in self._dict.values()
+        )
 
     def __len__(self):
         return len(self._dict)
