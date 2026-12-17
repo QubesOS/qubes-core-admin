@@ -912,7 +912,7 @@ class VMCollection:
 
     def get_new_unused_dispid(self):
         for _ in range(int(qubes.config.max_dispid**0.5)):
-            dispid = random.SystemRandom().randrange(qubes.config.max_dispid)
+            dispid = random.SystemRandom().randrange(1, qubes.config.max_dispid)
             if not any(getattr(vm, "dispid", None) == dispid for vm in self):
                 if dispid in self._recent_dispids:
                     delta_secs = (
