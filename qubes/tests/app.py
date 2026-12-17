@@ -231,6 +231,19 @@ class TC_30_VMCollection(qubes.tests.QubesTestCase):
             self.app, "domain-delete", kwargs={"vm": self.testvm2}
         )
 
+    def test_009_getitem_contains_by_name(self):
+        self.vms.add(self.testvm2)
+        self.vms.add(self.testvm1)
+
+        for vm in (self.testvm1, self.testvm2):
+            self.assertIs(self.vms[vm.name], vm)
+            self.assertIn(vm.name, self.vms)
+            self.assertIn(vm.qid, self.vms)
+            self.assertIn(vm, self.vms)
+        self.assertNotIn("testvm3", self.vms)
+        with self.assertRaises(KeyError):
+            self.vms["testvm3"]
+
     def test_100_get_new_unused_qid(self):
         self.vms.add(self.testvm1)
         self.vms.add(self.testvm2)
