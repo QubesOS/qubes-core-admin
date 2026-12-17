@@ -378,13 +378,12 @@ class NetVMMixin(qubes.events.Emitter):
             newvalue=self.netvm,
             oldvalue=oldvalue,
         )
-        if self.netvm:
-            self.fire_event(
-                "property-set:netvm",
-                name="netvm",
-                newvalue=self.netvm,
-                oldvalue=oldvalue,
-            )
+        self.fire_event(
+            "property-set:netvm",
+            name="netvm",
+            newvalue=self.netvm,
+            oldvalue=oldvalue,
+        )
         del self.features["deferred-netvm-original"]
         # Guarantee that uplink has been concluded (established or absent).
         await asyncio.wait_for(
@@ -458,10 +457,6 @@ class NetVMMixin(qubes.events.Emitter):
         if not self.is_running():
             raise qubes.exc.QubesVMNotRunningError(self)
         deferred_from = self.features.get("deferred-netvm-original", None)
-        if self.netvm is None and deferred_from is None:
-            raise qubes.exc.QubesVMError(
-                self, "netvm should not be {}".format(self.netvm)
-            )
 
         # Properties extracted from libvirt_domain to support deferred netvm.
         root = lxml.etree.fromstring(self.libvirt_domain.XMLDesc())
@@ -610,30 +605,25 @@ class NetVMMixin(qubes.events.Emitter):
                     ),
                 )
 
-        deferred_from = self.features.get("deferred-netvm-original", None)
-        if self.is_paused():
-            if deferred_from is None:
-                self.features["deferred-netvm-original"] = getattr(
-                    oldvalue, "name", ""
-                )
-            return
-
-        # don't check oldvalue, because it's missing if it was default
-        if deferred_from is None:
-            if self.netvm is None:
-                return
-            if not (self.is_running() and self.netvm.is_running()):
-                return
-
-        self.detach_network()
-
     @qubes.events.handler("property-set:netvm")
     def on_property_set_netvm(self, event, name, newvalue, oldvalue=None):
         """Replaces the current NetVM with a new one and fires
         net-domain-connect event
         """
         # pylint: disable=unused-argument
-        if oldvalue is not None and oldvalue.is_running():
+        oldvalue_running = oldvalue is not None and oldvalue.is_running()
+        deferred_from = self.features.get("deferred-netvm-original", None)
+        if self.is_paused():
+            if deferred_from is None:
+                self.features["deferred-netvm-original"] = getattr(
+                    oldvalue, "name", ""
+                )
+        elif self.is_running() and (
+            deferred_from is not None or oldvalue_running
+        ):
+            self.detach_network()
+
+        if oldvalue_running:
             oldvalue.reload_connected_ips()
 
         if newvalue is None:

@@ -2045,8 +2045,7 @@ class Qubes(qubes.PropertyHolder):
         for vm in self.domains:
             if hasattr(vm, "netvm") and vm.property_is_default("netvm"):
                 # Use pre-set event instead of pre-reset, so it can get both
-                # old and new values, and perform necessary actions.
-                # Especially, it needs to detach old netvm.
+                # old and new values, and perform necessary checks.
                 vm.fire_event(
                     "property-pre-set:netvm",
                     pre_event=True,
@@ -2066,9 +2065,12 @@ class Qubes(qubes.PropertyHolder):
             if hasattr(vm, "netvm") and vm.property_is_default("netvm"):
                 # fire property-reset:netvm as it is responsible for resetting
                 # netvm to its default value
-                vm.fire_event(
-                    "property-reset:netvm", name="netvm", oldvalue=oldvalue
-                )
+                try:
+                    vm.fire_event(
+                        "property-reset:netvm", name="netvm", oldvalue=oldvalue
+                    )
+                except (qubes.exc.QubesException, libvirt.libvirtError):
+                    vm.log.warning("Cannot update network", exc_info=1)
 
     @qubes.events.handler(
         "property-set:default_allowed_reboots",
