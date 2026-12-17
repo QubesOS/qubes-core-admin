@@ -2045,8 +2045,7 @@ class Qubes(qubes.PropertyHolder):
         for vm in self.domains:
             if hasattr(vm, "netvm") and vm.property_is_default("netvm"):
                 # Use pre-set event instead of pre-reset, so it can get both
-                # old and new values, and perform necessary actions.
-                # Especially, it needs to detach old netvm.
+                # old and new values, and perform necessary checks.
                 vm.fire_event(
                     "property-pre-set:netvm",
                     pre_event=True,
