@@ -976,15 +976,16 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
         :param bool force: Deprecated; kept for API compatibility.
         """
         # pylint: disable=unused-argument
-        if self not in self.app.domains:
-            return
-        try:
-            await self.kill()
-        except qubes.exc.QubesVMNotStartedError:
-            if self.auto_cleanup:
+        async with self.startup_lock:
+            if self not in self.app.domains:
+                return
+            try:
+                await self.kill()
+            except qubes.exc.QubesVMNotStartedError:
+                if self.auto_cleanup:
+                    await self._delete_domain()
+            if not self.auto_cleanup:
                 await self._delete_domain()
-        if not self.auto_cleanup:
-            await self._delete_domain()
 
     async def start(self, **kwargs):
         """
