@@ -2066,9 +2066,12 @@ class Qubes(qubes.PropertyHolder):
             if hasattr(vm, "netvm") and vm.property_is_default("netvm"):
                 # fire property-reset:netvm as it is responsible for resetting
                 # netvm to its default value
-                vm.fire_event(
-                    "property-reset:netvm", name="netvm", oldvalue=oldvalue
-                )
+                try:
+                    vm.fire_event(
+                        "property-reset:netvm", name="netvm", oldvalue=oldvalue
+                    )
+                except (qubes.exc.QubesException, libvirt.libvirtError):
+                    vm.log.warning("Cannot update network", exc_info=1)
 
     @qubes.events.handler(
         "property-set:default_allowed_reboots",
