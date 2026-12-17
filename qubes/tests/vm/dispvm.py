@@ -992,3 +992,31 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
 
             self.loop.run_until_complete(trigger_load())
             mock_cleanup.assert_called_once_with()
+
+    def test_029_cleanup_waits_for_start(self):
+        self.appvm.template_for_dispvms = True
+        dispvm = self.app.add_new_vm(
+            qubes.vm.dispvm.DispVM,
+            name="test-disp",
+            template=self.appvm,
+            auto_cleanup=True,
+        )
+        with mock.patch.object(
+            dispvm,
+            "kill",
+            side_effect=qubes.exc.QubesVMNotStartedError(dispvm),
+        ) as mock_kill, mock.patch.object(
+            dispvm, "remove_from_disk", side_effect=self.mock_coro
+        ) as mock_remove:
+
+            async def cleanup_during_start():
+                async with dispvm.startup_lock:
+                    cleanup = asyncio.ensure_future(dispvm.cleanup())
+                    await asyncio.sleep(0)
+                    mock_kill.assert_not_called()
+                    self.assertIn(dispvm, self.app.domains)
+                await cleanup
+
+            self.loop.run_until_complete(cleanup_during_start())
+            mock_remove.assert_called_once_with()
+        self.assertNotIn(dispvm, self.app.domains)
