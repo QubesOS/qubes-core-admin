@@ -1,0 +1,272 @@
+#!/usr/bin/python3
+"""Free grants that another qube still maps, just before the kernel's grant
+reclaim timer (gnttab_handle_deferred) runs. Used by qubes.tests.integ.misc,
+run as root.
+
+grant PEER_DOMID SECONDS
+    In the qube under test: print the grant references of the control pages,
+    run for SECONDS, then print the number of cycles and the number of frees
+    during which the reclaim timer ran.
+map GRANT_DOMID CONTROL_REFS
+    In the other qube: map and unmap the grants when told to.
+"""
+
+import fcntl
+import mmap
+import os
+import select
+import struct
+import sys
+import time
+
+PAGE = 4096
+#: grants freed in each cycle, mapped by the other qube in chunks
+POOL = 16384
+CHUNK = 1024
+#: start freeing this long before the timer expires, unmap this long after
+LEAD = 0.020
+DELAY = 0.0002
+#: _IOC(_IOC_NONE, 'G', nr, size) from xen/gntalloc.h and xen/gntdev.h
+GNTALLOC_ALLOC = (24 << 16) | (ord("G") << 8) | 5
+GNTALLOC_DEALLOC = (16 << 16) | (ord("G") << 8) | 6
+GNTDEV_MAP = (24 << 16) | (ord("G") << 8) | 0
+GNTDEV_UNMAP = (16 << 16) | (ord("G") << 8) | 1
+#: 64-bit slots on the first control page; the pool references follow it
+CONTROL_PAGES = 1 + POOL * 4 // PAGE
+SEQ, CMD, ARG, ACK = range(4)
+MAP, UNMAP, QUIT = range(1, 4)
+#: give up when the other side doesn't answer for this long
+TIMEOUT = 30
+TRACING = "/sys/kernel/tracing/"
+LIMIT = "/sys/module/xen_gntalloc/parameters/limit"
+
+
+def write(path, value):
+    with open(path, "w", encoding="ascii") as file:
+        file.write(value)
+
+
+def get(control, slot):
+    return struct.unpack_from("<Q", control, 8 * slot)[0]
+
+
+def put(control, slot, value):
+    struct.pack_into("<Q", control, 8 * slot, value)
+
+
+def alloc(fd, domid, count, writable=False):
+    """Share *count* new pages with *domid*, return (index, refs)"""
+    buf = bytearray(max(24, 16 + 4 * count))
+    struct.pack_into("<HHI", buf, 0, domid, writable, count)
+    fcntl.ioctl(fd, GNTALLOC_ALLOC, buf)
+    index = struct.unpack_from("<Q", buf, 8)[0]
+    return index, struct.unpack_from(f"<{count}I", buf, 16)
+
+
+def dealloc(fd, index, count):
+    fcntl.ioctl(fd, GNTALLOC_DEALLOC, struct.pack("<QI4x", index, count))
+
+
+def gnt_map(fd, domid, refs, writable=False):
+    """Map the grants *refs* of *domid*, return (index, mapping)"""
+    buf = bytearray(16 + 8 * len(refs))
+    struct.pack_into("<I", buf, 0, len(refs))
+    for i, ref in enumerate(refs):
+        struct.pack_into("<II", buf, 16 + 8 * i, domid, ref)
+    fcntl.ioctl(fd, GNTDEV_MAP, buf)
+    index = struct.unpack_from("<Q", buf, 8)[0]
+    prot = mmap.PROT_READ | (mmap.PROT_WRITE if writable else 0)
+    mapping = mmap.mmap(
+        fd, len(refs) * PAGE, mmap.MAP_SHARED, prot, offset=index
+    )
+    return index, mapping
+
+
+def gnt_unmap(fd, index, mapping):
+    count = len(mapping) // PAGE
+    mapping.close()
+    fcntl.ioctl(fd, GNTDEV_UNMAP, struct.pack("<QI4x", index, count))
+
+
+def sleep_until(moment):
+    """Sleep, then spin through the last 2 ms to wake up on time"""
+    while (left := moment - time.monotonic()) > 0:
+        if left > 0.002:
+            time.sleep(left - 0.002)
+
+
+class ReclaimTimer:
+    """The grant reclaim timer, followed through its trace events"""
+
+    def __init__(self):
+        with open("/proc/kallsyms", encoding="ascii") as file:
+            for line in file:
+                address, _, name = line.split()[:3]
+                if name == "gnttab_handle_deferred":
+                    break
+            else:
+                sys.exit("gnttab_handle_deferred is not in /proc/kallsyms")
+        write(TRACING + "trace_clock", "mono")
+        for event in ("timer_start", "timer_expire_entry"):
+            path = f"{TRACING}events/timer/{event}/"
+            write(path + "filter", f"function == 0x{address}")
+            write(path + "enable", "1")
+        self.pipe = os.open(TRACING + "trace_pipe", os.O_RDONLY | os.O_NONBLOCK)
+        self.rest = b""
+        #: CLOCK_MONOTONIC time when the pending timer expires
+        self.expiry = None
+        #: CLOCK_MONOTONIC times of the handler runs
+        self.runs = []
+
+    def read(self):
+        """Parse the events traced so far"""
+        while True:
+            try:
+                data = os.read(self.pipe, 65536)
+            except BlockingIOError:
+                return
+            if not data:
+                return
+            *lines, self.rest = (self.rest + data).split(b"\n")
+            for line in lines:
+                self.parse(line.decode(errors="replace"))
+
+    def wait(self, done, deadline):
+        """Parse events as they come until done() or *deadline*"""
+        while not done():
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([self.pipe], [], [], left)[0]:
+                return
+            self.read()
+
+    def parse(self, line):
+        head, _, event = line.partition(": timer_")
+        if not event:
+            return
+        timestamp = float(head.split()[-1])
+        name, _, args = event.partition(": ")
+        fields = dict(
+            arg.strip("[]").split("=", 1) for arg in args.split() if "=" in arg
+        )
+        if name == "start":
+            # the timer is armed with jiffies + HZ, so its timeout is HZ
+            # jiffies and it expires one second plus the wheel's rounding
+            # after this event
+            timeout = int(fields["timeout"])
+            rounding = int(fields["bucket_expiry"]) - int(fields["expires"])
+            self.expiry = timestamp + (timeout + rounding) / timeout
+        elif name == "expire_entry":
+            self.runs.append(timestamp)
+            self.expiry = None
+
+
+class Peer:
+    """The map side, driven through the control pages"""
+
+    def __init__(self, control):
+        self.control = control
+        self.seq = 0
+
+    def send(self, cmd, arg=0, refs=()):
+        struct.pack_into(f"<{len(refs)}I", self.control, PAGE, *refs)
+        self.seq += 1
+        put(self.control, ARG, arg)
+        put(self.control, CMD, cmd)
+        put(self.control, SEQ, self.seq)
+
+    def wait(self):
+        deadline = time.monotonic() + TIMEOUT
+        while get(self.control, ACK) != self.seq:
+            if time.monotonic() > deadline:
+                sys.exit(f"no answer to command {self.seq}")
+
+
+def grant_side(peer_domid, seconds):
+    with open(LIMIT, encoding="ascii") as file:
+        limit = int(file.read())
+    write(LIMIT, str(max(limit, 2 * POOL)))
+    fd = os.open("/dev/xen/gntalloc", os.O_RDWR)
+    index, refs = alloc(fd, peer_domid, CONTROL_PAGES, writable=True)
+    peer = Peer(mmap.mmap(fd, CONTROL_PAGES * PAGE, offset=index))
+    timer = ReclaimTimer()
+    print(",".join(map(str, refs)), flush=True)
+    end = time.monotonic() + seconds
+    cycles = overlaps = 0
+    try:
+        while time.monotonic() < end:
+            timer.read()
+            if timer.expiry is None:
+                # defer one grant the peer still maps, to arm the timer
+                index, refs = alloc(fd, peer_domid, 1)
+                peer.send(MAP, 1, refs)
+                peer.wait()
+                dealloc(fd, index, 1)
+                peer.send(UNMAP)
+                peer.wait()
+                timer.wait(lambda: timer.expiry, time.monotonic() + 1)
+                continue
+            expiry = timer.expiry
+            if expiry - time.monotonic() < 0.3:
+                # too close to set up the free, let this run pass
+                timer.wait(lambda: timer.expiry != expiry, expiry + 1)
+                continue
+            index, refs = alloc(fd, peer_domid, POOL)
+            peer.send(MAP, POOL, refs)
+            peer.wait()
+            sleep_until(expiry - LEAD)
+            runs = len(timer.runs)
+            delay = expiry + DELAY - time.monotonic()
+            peer.send(UNMAP, max(0, int(delay * 1e9)))
+            start = time.monotonic()
+            dealloc(fd, index, POOL)
+            stop = time.monotonic()
+            peer.wait()
+            timer.wait(lambda: len(timer.runs) > runs, expiry + 1)
+            cycles += 1
+            overlaps += any(start <= run <= stop for run in timer.runs[runs:])
+    finally:
+        peer.send(QUIT)
+    print(cycles, overlaps)
+
+
+def map_side(domid, control_refs):
+    fd = os.open("/dev/xen/gntdev", os.O_RDWR)
+    _, control = gnt_map(fd, domid, control_refs, writable=True)
+    seen = 0
+    maps = []
+    last = time.monotonic()
+    while True:
+        seq = get(control, SEQ)
+        if seq == seen:
+            if time.monotonic() - last > TIMEOUT:
+                sys.exit("no command from the grant side")
+            continue
+        seen = seq
+        last = time.monotonic()
+        cmd, arg = get(control, CMD), get(control, ARG)
+        if cmd == MAP:
+            refs = struct.unpack_from(f"<{arg}I", control, PAGE)
+            for i in range(0, arg, CHUNK):
+                maps.append(gnt_map(fd, domid, refs[i : i + CHUNK]))
+        elif cmd == UNMAP:
+            start = time.monotonic_ns() + arg
+            while time.monotonic_ns() < start:
+                pass
+            for index, mapping in maps:
+                gnt_unmap(fd, index, mapping)
+            maps.clear()
+        put(control, ACK, seq)
+        if cmd == QUIT:
+            return
+
+
+def main():
+    role, domid = sys.argv[1], int(sys.argv[2])
+    if role == "grant":
+        grant_side(domid, float(sys.argv[3]))
+    else:
+        map_side(domid, [int(ref) for ref in sys.argv[3].split(",")])
+
+
+if __name__ == "__main__":
+    main()
