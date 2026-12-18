@@ -221,6 +221,12 @@ class TC_00_VMs(AdminAPITestCase):
         self.assertFalse(self.app.save.called)
 
     def test_002_vm_list_filter(self):
+        vm3, vm2, backup = (
+            self.app.add_new_vm(
+                "AppVM", label="red", name=name, template="test-template"
+            )
+            for name in ("test-vm3", "test-vm2", "backup")
+        )
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir = pathlib.Path(tmpdir)
             with unittest.mock.patch(
@@ -229,7 +235,8 @@ class TC_00_VMs(AdminAPITestCase):
             ):
                 with (tmpdir / "admin.policy").open("w") as f:
                     f.write("admin.vm.List * @anyvm @adminvm allow\n")
-                    f.write("admin.vm.List * @anyvm test-vm1 allow")
+                    for name in ("test-vm1", "test-vm3", "test-vm2", "backup"):
+                        f.write(f"admin.vm.List * @anyvm {name} allow\n")
                 mgmt_obj = qubes.api.admin.QubesAdminAPI(
                     self.app, b"test-vm1", b"admin.vm.List", b"dom0", b""
                 )
@@ -241,8 +248,23 @@ class TC_00_VMs(AdminAPITestCase):
                     value,
                     "dom0 class=AdminVM state=Running "
                     "uuid=00000000-0000-0000-0000-000000000000\n"
-                    f"test-vm1 class=AppVM state=Halted uuid={self.vm.uuid}\n",
+                    f"backup class=AppVM state=Halted uuid={backup.uuid}\n"
+                    f"test-vm1 class=AppVM state=Halted uuid={self.vm.uuid}\n"
+                    f"test-vm2 class=AppVM state=Halted uuid={vm2.uuid}\n"
+                    f"test-vm3 class=AppVM state=Halted uuid={vm3.uuid}\n",
                 )
+
+    def test_003_vm_list_remotevm(self):
+        remotevm = self.app.add_new_vm("RemoteVM", name="backup", label="blue")
+        value = self.call_mgmt_func(b"admin.vm.List", b"dom0")
+        self.assertEqual(
+            value.splitlines()[:2],
+            [
+                "dom0 class=AdminVM state=Running "
+                "uuid=00000000-0000-0000-0000-000000000000",
+                f"backup class=RemoteVM state=Running uuid={remotevm.uuid}",
+            ],
+        )
 
     def test_010_vm_property_list(self):
         # this test is kind of stupid, but at least check if appropriate
@@ -5710,7 +5732,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_payload:
             # should reject payload regardless of having argument or not
@@ -5754,7 +5776,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_argument:
             # should reject argument regardless of having payload or not
@@ -5797,7 +5819,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_payload:
             # should reject payload regardless of having argument or not
@@ -5831,7 +5853,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_argument:
             # should reject argument regardless of having payload or not
@@ -5880,7 +5902,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_for_dom0_only:
             # should reject call regardless of having payload or not
@@ -5964,7 +5986,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_for_vm_only:
             # should reject payload regardless of having argument or not

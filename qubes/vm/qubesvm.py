@@ -44,7 +44,6 @@ import qubes.exc
 import qubes.storage
 import qubes.utils
 import qubes.vm
-import qubes.vm.adminvm
 import qubes.vm.mix.net
 from qubes.device_protocol import DeviceInterface, DeviceCategory
 
@@ -1322,11 +1321,6 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         if self._libvirt_domain is not None:
             self._libvirt_domain = None
         super().close()
-
-    def __lt__(self, other):
-        if isinstance(other, qubes.vm.adminvm.AdminVM):
-            return False
-        return super().__lt__(other)
 
     def __xml__(self):
         # pylint: disable=no-member

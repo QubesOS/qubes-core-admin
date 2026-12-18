@@ -313,10 +313,15 @@ class BaseVM(qubes.PropertyHolder):
     def __hash__(self):
         return self.qid
 
+    @property
+    def sort_key(self):
+        """Key that sorts dom0 first, then the other qubes by name"""
+        return (1, self.name)
+
     def __lt__(self, other):
         if not isinstance(other, qubes.vm.BaseVM):
             return NotImplemented
-        return self.name < other.name
+        return self.sort_key < other.sort_key
 
     @qubes.stateless_property
     def klass(self):
