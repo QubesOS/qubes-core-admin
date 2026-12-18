@@ -66,6 +66,15 @@ def _default_ip6(self):
     return self.get_ip6_for_vm(self)
 
 
+def _address(vm, addr_family):
+    """The IPv4 or IPv6 address of *vm*, or None if it has none or the address
+    can't be computed (a disposable with dispid 0 has no IPv4 address)"""
+    try:
+        return vm.ip6 if addr_family == 6 else vm.ip
+    except ValueError:
+        return None
+
+
 def _setter_netvm(self, prop, value):
     # pylint: disable=unused-argument
     if value is None:
@@ -283,6 +292,7 @@ class NetVMMixin(qubes.events.Emitter):
 
     def __init__(self, *args, **kwargs):
         self._firewall = None
+        self._netvm_left = None
         super().__init__(*args, **kwargs)
 
     @qubes.events.handler("domain-load")
@@ -324,6 +334,7 @@ class NetVMMixin(qubes.events.Emitter):
             except (qubes.exc.QubesException, libvirt.libvirtError):
                 # ignore errors
                 pass
+        self.block_in_netvm(self.netvm, (_address(self, 4), _address(self, 6)))
 
     @qubes.events.handler("domain-start")
     async def on_domain_started_net(self, event, **kwargs):
@@ -499,21 +510,57 @@ class NetVMMixin(qubes.events.Emitter):
 
         return self.netvm is not None
 
-    def reload_firewall_for_vm(self, vm):
-        """Reload the firewall rules for the vm"""
+    def block_in_netvm(self, netvm, addresses):
+        """Replace the firewall rules for *addresses* (IPv4, IPv6) of this VM
+        in *netvm* with a drop-all rule set.
+
+        QubesDB and libvirt errors are only logged, so that a failed firewall
+        update doesn't interrupt the shutdown or the netvm change. The netvm
+        may be stopping too.
+        """
+        import qubesdb  # pylint: disable=import-error
+
+        if netvm is None:
+            return
+        try:
+            if netvm.untrusted_qdb is not None:
+                netvm.reload_firewall_for_vm(self, blocked_addresses=addresses)
+        except (qubesdb.Error, libvirt.libvirtError) as e:
+            self.log.warning("Cannot block traffic in netvm: %s", e)
+
+    def reload_firewall_for_vm(self, vm, blocked_addresses=None):
+        """Reload the firewall rules for the vm
+
+        :param tuple blocked_addresses: the (IPv4, IPv6) addresses the vm had \
+            when it stopped or left this netvm: write a drop-all rule set for \
+            them instead of its rules
+        """
         if not self.is_running():
             return
 
-        for addr_family in (4, 6):
-            ip = vm.ip6 if addr_family == 6 else vm.ip
+        if blocked_addresses is None:
+            addresses, firewall = (vm.ip, vm.ip6), vm.firewall
+        else:
+            # an empty rule list drops everything
+            addresses = blocked_addresses
+            firewall = qubes.firewall.Firewall(vm, load=False)
+        for addr_family, ip in zip((4, 6), addresses):
             if ip is None:
+                continue
+            if blocked_addresses is not None and any(
+                other is not vm
+                and ip == _address(other, addr_family)
+                and other.is_running()
+                for other in self.connected_vms
+            ):
+                # another running qube has this address, keep its rules
                 continue
             base_dir = "/qubes-firewall/{}/".format(ip)
             # remove old entries if any (but don't touch base empty entry - it
             # would trigger reload right away
             self.untrusted_qdb.rm(base_dir)
             # write new rules
-            for key, value in vm.firewall.qdb_entries(
+            for key, value in firewall.qdb_entries(
                 addr_family=addr_family
             ).items():
                 self.untrusted_qdb.write(base_dir + key, value)
@@ -610,6 +657,22 @@ class NetVMMixin(qubes.events.Emitter):
                     ),
                 )
 
+        # The default addresses depend on self.netvm, so save them before it
+        # changes, and publish the drop-all rules on property-set:netvm only
+        # if the change succeeds. A refused change leaves them here until the
+        # next change replaces them. self.netvm is already the new netvm when
+        # a deferred change is applied. Loading qubes.xml breaks a netvm loop
+        # here, and the IPv6 address can't be looked up through the loop.
+        self._netvm_left = None
+        if (
+            self.netvm is not None
+            and newvalue != self.netvm
+            and self.netvm.is_running()
+            and self.netvm not in self.app.domains.get_vms_connected_to(self)
+        ):
+            addresses = (_address(self, 4), _address(self, 6))
+            self._netvm_left = (self.netvm, addresses)
+
         deferred_from = self.features.get("deferred-netvm-original", None)
         if self.is_paused():
             if deferred_from is None:
@@ -633,6 +696,10 @@ class NetVMMixin(qubes.events.Emitter):
         net-domain-connect event
         """
         # pylint: disable=unused-argument
+        left, self._netvm_left = self._netvm_left, None
+        if left is not None:
+            self.block_in_netvm(*left)
+
         if oldvalue is not None and oldvalue.is_running():
             oldvalue.reload_connected_ips()
 

@@ -329,6 +329,88 @@ class TC_00_NetVMMixin(
             vm.is_preload = False
             del vm.features["deferred-netvm-original"]
 
+    def test_147_netvm_change_firewall(self):
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        self.netvm1.features["ipv6"] = True
+        for netvm in (self.netvm1, self.netvm2):
+            netvm._qdb_connection = qubes.tests.vm.qubesvm.TestQubesDB()
+        base = "/qubes-firewall/{}".format(vm.ip)
+        base6 = "/qubes-firewall/{}".format(vm.ip6)
+        dropped = {base: "", base + "/policy": "drop"}
+        dropped_both = {**dropped, base6: "", base6 + "/policy": "drop"}
+        rules = {**dropped, base + "/0000": "action=accept"}
+
+        def firewall(netvm):
+            return {
+                key: value
+                for key, value in netvm.untrusted_qdb.data.items()
+                if key.startswith("/qubes-firewall/")
+            }
+
+        with (
+            patch("qubes.vm.qubesvm.QubesVM.is_running", lambda x: True),
+            patch("qubes.vm.mix.net.NetVMMixin.attach_network"),
+            patch("qubes.vm.mix.net.NetVMMixin.detach_network") as mock_detach,
+            patch("qubes.vm.qubesvm.QubesVM.run_service_for_stdio"),
+        ):
+            self.netvm1.reload_firewall_for_vm(vm)
+
+            with self.subTest("removing netvm"):
+                vm.netvm = None
+                self.assertEqual(firewall(self.netvm1), dropped_both)
+                vm.netvm = self.netvm1
+
+            with self.subTest("detach fails, rules stay"):
+                mock_detach.side_effect = qubes.exc.QubesVMError(vm, "test")
+                with self.assertRaises(qubes.exc.QubesVMError):
+                    vm.netvm = self.netvm2
+                self.assertEqual(
+                    firewall(self.netvm1)[base + "/0000"], "action=accept"
+                )
+                mock_detach.side_effect = None
+
+            with self.subTest("a later pre-set handler refuses the change"):
+                published = firewall(self.netvm1)
+
+                def refuse(subject, event, **kwargs):
+                    raise qubes.exc.QubesValueError("refused")
+
+                with (
+                    patch.dict(
+                        qubes.vm.LocalVM.__handlers__,
+                        {"property-pre-set:netvm": {refuse}},
+                    ),
+                    self.assertRaises(qubes.exc.QubesValueError),
+                ):
+                    vm.netvm = self.netvm2
+                self.assertEqual(firewall(self.netvm1), published)
+                self.assertEqual(firewall(self.netvm2), {})
+
+            with self.subTest("changing netvm"):
+                vm.netvm = self.netvm2
+                self.assertEqual(firewall(self.netvm1), dropped_both)
+                self.assertEqual(firewall(self.netvm2), rules)
+
+            with self.subTest("changing netvm while paused"):
+                with patch(
+                    "qubes.vm.qubesvm.QubesVM.is_paused", lambda x: True
+                ):
+                    vm.netvm = self.netvm1
+                self.assertEqual(firewall(self.netvm2), dropped)
+                self.loop.run_until_complete(vm.apply_deferred_netvm())
+                self.assertEqual(firewall(self.netvm2), dropped)
+
+            with self.subTest("loading a netvm loop of running qubes"):
+                # as qubes.xml with a netvm loop loads
+                self.netvm2._property_init(type(vm).netvm, self.netvm2)
+                loop = AssertionError("followed the netvm loop")
+                with patch.object(
+                    self.netvm2.features, "check_with_netvm", side_effect=loop
+                ):
+                    self.netvm2.on_domain_load_netvm_loop_check("domain-load")
+                self.assertIsNone(self.netvm2.netvm)
+
     def test_150_ip(self):
         vm = self.get_vm()
         self.setup_netvms(vm)
@@ -404,6 +486,54 @@ class TC_00_NetVMMixin(
             ):
                 mock_vmm.is_xen = True
                 self.loop.run_until_complete(vm.netvm.shutdown())
+
+    def test_181_shutdown_firewall(self):
+        import qubesdb  # pylint: disable=import-error
+
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        self.nonetvm.ip = vm.ip
+        qdb = self.netvm1._qdb_connection = qubes.tests.vm.qubesvm.TestQubesDB()
+        base = "/qubes-firewall/{}".format(vm.ip)
+        with patch.object(self.netvm1, "is_running", return_value=True):
+            self.netvm1.reload_firewall_for_vm(vm)
+
+            with (
+                self.subTest("netvm QubesDB fails"),
+                patch.object(qdb, "rm", side_effect=qubesdb.Error),
+                self.assertLogs(vm.log, "WARNING"),
+            ):
+                vm.on_domain_shutdown_net("domain-shutdown")
+
+            with self.subTest("address not in use"):
+                vm.on_domain_shutdown_net("domain-shutdown")
+                self.assertEqual(qdb.data, {base: "", base + "/policy": "drop"})
+
+            with self.subTest("netvm changed before the shutdown events"):
+                self.netvm1.reload_firewall_for_vm(vm)
+                vm.netvm = None
+                self.assertEqual(
+                    {k: v for k, v in qdb.data.items() if k.startswith(base)},
+                    {base: "", base + "/policy": "drop"},
+                )
+                vm.netvm = self.netvm1
+
+            with (
+                self.subTest("IPv4 address of another running qube"),
+                patch.object(self.nonetvm, "is_running", return_value=True),
+            ):
+                self.netvm1.features["ipv6"] = True
+                self.netvm1.reload_firewall_for_vm(vm)
+                vm.on_domain_shutdown_net("domain-shutdown")
+                left = [k for k, v in qdb.data.items() if v == "action=accept"]
+                self.assertEqual(left, [base + "/0000"])
+
+            with (
+                self.subTest("netvm QubesDB not connected"),
+                patch("qubesdb.QubesDB", side_effect=qubesdb.Error),
+            ):
+                self.netvm1._qdb_connection = None
+                vm.on_domain_shutdown_net("domain-shutdown")
 
     def test_200_vmid_to_ipv4(self):
         testcases = (
