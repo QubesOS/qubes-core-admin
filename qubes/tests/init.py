@@ -711,6 +711,30 @@ class TC_41_Utils_EntryPoint(qubes.tests.QubesTestCase):
             with self.assertRaises(KeyError):
                 qubes.utils.get_entry_point_one("qubes.vm", "Missing")
 
+    def test_002_entry_points_read_once(self):
+        epoints = importlib.metadata.EntryPoints(
+            (
+                importlib.metadata.EntryPoint(
+                    name="Base", value="qubes.vm:BaseVM", group="qubes.vm"
+                ),
+                importlib.metadata.EntryPoint(
+                    name="Local", value="qubes.vm:LocalVM", group="qubes.vm"
+                ),
+            )
+        )
+        with unittest.mock.patch(
+            "importlib.metadata.entry_points", side_effect=epoints.select
+        ) as entry_points:
+            self.assertIs(
+                qubes.utils.get_entry_point_one("qubes.vm", "Base"),
+                qubes.vm.BaseVM,
+            )
+            self.assertIs(
+                qubes.utils.get_entry_point_one("qubes.vm", "Local"),
+                qubes.vm.LocalVM,
+            )
+        entry_points.assert_called_once_with(group="qubes.vm")
+
 
 class TC_42_Utils_Timezone(qubes.tests.QubesTestCase):
     def test_000_no_localtime(self):
