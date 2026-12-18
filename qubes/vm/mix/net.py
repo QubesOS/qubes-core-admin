@@ -66,6 +66,22 @@ def _default_ip6(self):
     return self.get_ip6_for_vm(self)
 
 
+def is_connected_to(vm, netvm):
+    """Tell whether *vm* is *netvm* or gets its network through it
+
+    This walks up the netvm chain of *vm*, so unlike
+    :py:meth:`qubes.app.VMCollection.get_vms_connected_to` it doesn't look at
+    every qube.
+    """
+    seen = set()
+    while vm is not None and vm not in seen:
+        if vm is netvm:
+            return True
+        seen.add(vm)
+        vm = getattr(vm, "netvm", None)
+    return False
+
+
 def _setter_netvm(self, prop, value):
     # pylint: disable=unused-argument
     if value is None:
@@ -78,9 +94,7 @@ def _setter_netvm(self, prop, value):
     # skip check for netvm loops during qubes.xml loading, to avoid tricky
     # loading order
     if self.events_enabled:
-        if value is self or value in self.app.domains.get_vms_connected_to(
-            self
-        ):
+        if is_connected_to(value, self):
             raise qubes.exc.QubesValueError("Loops in network are unsupported")
     return value
 
@@ -299,7 +313,7 @@ class NetVMMixin(qubes.events.Emitter):
                 self.name,
             )
             self.netvm = None
-        elif self.netvm in self.app.domains.get_vms_connected_to(self):
+        elif is_connected_to(self.netvm, self):
             self.log.error(
                 "netvm loop detected on '%s', breaking the connection",
                 self.name,
