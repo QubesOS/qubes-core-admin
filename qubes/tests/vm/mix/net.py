@@ -357,6 +357,20 @@ class TC_00_NetVMMixin(
         vm.on_domain_load_netvm_loop_check("domain-load")
         self.assertIs(vm.netvm, self.netvm1)
 
+    def test_149_netvm_loop_checks_skip_other_qubes(self):
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        vm.provides_network = True
+        vm.netvm = self.netvm1
+        self._set_netvm_as_loaded(self.netvm1, self.netvm2)
+        with mock.patch.object(
+            qubes.app.VMCollection, "__iter__", side_effect=AssertionError
+        ):
+            with self.assertRaises(qubes.exc.QubesValueError):
+                qubes.vm.mix.net._setter_netvm(self.netvm2, None, vm)
+            vm.on_domain_load_netvm_loop_check("domain-load")
+        self.assertIs(vm.netvm, self.netvm1)
+
     def test_150_ip(self):
         vm = self.get_vm()
         self.setup_netvms(vm)
