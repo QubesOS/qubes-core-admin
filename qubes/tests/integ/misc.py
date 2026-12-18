@@ -18,12 +18,15 @@
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 import asyncio
 import contextlib
+import re
 import subprocess
 import sys
 import unittest
 from distutils import spawn
 
 import qubes
+
+import libvirt  # pylint: disable=import-error
 
 
 class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
@@ -134,6 +137,117 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
 
     def test_015_reboot_infinite(self):
         self._reboot_infinite()
+
+    def test_020_free_grants_still_mapped(self):
+        """Free grants that another qube still maps while the kernel's grant
+        reclaim timer runs, without a warning about its accounting"""
+        # the race is intermittent, and the timer runs once a second
+        seconds = 180
+        vm1 = self.app.add_new_vm(
+            "AppVM",
+            label="red",
+            name=self.make_vm_name("vm1"),
+            netvm=None,
+            vcpus=1,
+        )
+        vm2 = self.app.add_new_vm(
+            "AppVM", label="red", name=self.make_vm_name("vm2"), netvm=None
+        )
+        self.loop.run_until_complete(
+            asyncio.gather(vm1.create_on_disk(), vm2.create_on_disk())
+        )
+        self.loop.run_until_complete(asyncio.gather(vm1.start(), vm2.start()))
+        for vm, check in (
+            (vm1, "test -e /dev/xen/gntalloc"),
+            (vm1, "test -e /sys/kernel/tracing/events/timer"),
+            # kptr_restrict=2 hides the timer function's address from root
+            (vm1, "test $(cat /proc/sys/kernel/kptr_restrict) -lt 2"),
+            (vm2, "test -e /dev/xen/gntdev"),
+        ):
+            try:
+                self.loop.run_until_complete(
+                    vm.run_for_stdio(check, user="root")
+                )
+            except subprocess.CalledProcessError as e:
+                if e.returncode != 1:
+                    raise
+                self.skipTest(f"'{check}' is false in {vm.name}")
+        with open(
+            "/usr/share/qubes/tests-data/free-mapped-grants", encoding="utf-8"
+        ) as file:
+            helper = file.read()
+        for vm in (vm1, vm2):
+            self.create_remote_file(vm, "/root/free-mapped-grants", helper)
+
+        grant = peer = None
+        capped = False
+        try:
+            grant = self.loop.run_until_complete(
+                vm1.run(
+                    f"/root/free-mapped-grants grant {vm2.xid} {seconds}",
+                    user="root",
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            )
+            line = self.loop.run_until_complete(
+                asyncio.wait_for(grant.stdout.readline(), 30)
+            )
+            refs = line.rstrip(b"\n")
+            if not re.fullmatch(rb"[0-9]+(,[0-9]+)*", refs):
+                _, stderr = self.loop.run_until_complete(
+                    asyncio.wait_for(grant.communicate(), 30)
+                )
+                self.fail(f"no grant references from {vm1.name}: {stderr}")
+            # With its CPU capped, Xen can deschedule vm1 inside
+            # gnttab_add_deferred(), between adding a grant to the deferred
+            # list and counting it, while the reclaim timer expires.
+            vm1.libvirt_domain.setSchedulerParameters({"cap": 5})
+            capped = True
+            peer = self.loop.run_until_complete(
+                vm2.run(
+                    f"/root/free-mapped-grants map {vm1.xid} {refs.decode()}",
+                    user="root",
+                    stderr=subprocess.PIPE,
+                )
+            )
+            (stdout, stderr), (_, peer_stderr) = self.loop.run_until_complete(
+                asyncio.wait_for(
+                    asyncio.gather(grant.communicate(), peer.communicate()),
+                    seconds + 60,
+                )
+            )
+        finally:
+            for proc in (grant, peer):
+                if proc:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    self.loop.run_until_complete(proc.wait())
+            if capped:
+                try:
+                    vm1.libvirt_domain.setSchedulerParameters({"cap": 0})
+                except libvirt.libvirtError as e:
+                    # vm1 may have stopped, for example on a kernel panic
+                    self.log.warning("Failed to remove the CPU cap: %s", e)
+        self.assertEqual(
+            (grant.returncode, peer.returncode),
+            (0, 0),
+            f"{vm1.name}: {stderr} {vm2.name}: {peer_stderr}",
+        )
+        cycles, overlaps = map(int, stdout.split())
+        self.log.info("%d cycles, timer ran during %d frees", cycles, overlaps)
+        self.assertGreater(overlaps, 0, "the timer never ran during a free")
+        dmesg, _ = self.loop.run_until_complete(
+            vm1.run_for_stdio("dmesg", user="root")
+        )
+        self.assertEqual(
+            [
+                line
+                for line in dmesg.decode().splitlines()
+                if "WARNING" in line and "gnttab_handle_deferred" in line
+            ],
+            [],
+        )
 
 
 class TC_06_AppVMMixin(object):
