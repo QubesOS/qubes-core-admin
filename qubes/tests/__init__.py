@@ -50,7 +50,6 @@ from distutils import spawn
 
 import gc
 import lxml.etree
-import importlib.metadata
 
 import qubes
 import qubes.api
@@ -64,6 +63,7 @@ import qubes.events
 import qubes.exc
 import qubes.ext.pci
 import qubes.tests.never_awaited
+import qubes.utils
 import qubes.vm.appvm
 import qubes.vm.dispvm
 import qubes.vm.standalonevm
@@ -390,7 +390,7 @@ class _QrexecPolicyContext(object):
 
 
 class substitute_entry_points(object):
-    """Monkey-patch importlib.metadata to substitute one group in entry_points
+    """Monkey-patch qubes.utils.get_entry_points to substitute one group
 
     This is for testing plugins, like device classes.
 
@@ -409,18 +409,18 @@ class substitute_entry_points(object):
         self.tempgroup = tempgroup
         self._orig_iter_entry_points = None
 
-    def _iter_entry_points(self, group, *args, **kwargs):
+    def _iter_entry_points(self, group):
         if group == self.group:
             group = self.tempgroup
-        return self._orig_iter_entry_points(group=group, *args, **kwargs)
+        return self._orig_iter_entry_points(group)
 
     def __enter__(self):
-        self._orig_iter_entry_points = importlib.metadata.entry_points
-        importlib.metadata.entry_points = self._iter_entry_points
+        self._orig_iter_entry_points = qubes.utils.get_entry_points
+        qubes.utils.get_entry_points = self._iter_entry_points
         return self
 
     def __exit__(self, exc_type, exc_value, tb):
-        importlib.metadata.entry_points = self._orig_iter_entry_points
+        qubes.utils.get_entry_points = self._orig_iter_entry_points
         self._orig_iter_entry_points = None
 
 

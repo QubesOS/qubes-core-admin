@@ -160,8 +160,14 @@ def urandom(size):
 
 
 @functools.cache
+def get_entry_points(group):
+    """Return the entry points of *group*, read once per process"""
+    return importlib.metadata.entry_points(group=group)
+
+
+@functools.cache
 def get_entry_point_one(group, name):
-    epoints = tuple(importlib.metadata.entry_points(group=group, name=name))
+    epoints = tuple(ep for ep in get_entry_points(group) if ep.name == name)
     if not epoints:
         raise KeyError(name)
     if len(epoints) > 1:
