@@ -221,6 +221,12 @@ class TC_00_VMs(AdminAPITestCase):
         self.assertFalse(self.app.save.called)
 
     def test_002_vm_list_filter(self):
+        vm3, vm2, backup = (
+            self.app.add_new_vm(
+                "AppVM", label="red", name=name, template="test-template"
+            )
+            for name in ("test-vm3", "test-vm2", "backup")
+        )
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir = pathlib.Path(tmpdir)
             with unittest.mock.patch(
@@ -229,7 +235,8 @@ class TC_00_VMs(AdminAPITestCase):
             ):
                 with (tmpdir / "admin.policy").open("w") as f:
                     f.write("admin.vm.List * @anyvm @adminvm allow\n")
-                    f.write("admin.vm.List * @anyvm test-vm1 allow")
+                    for name in ("test-vm1", "test-vm3", "test-vm2", "backup"):
+                        f.write(f"admin.vm.List * @anyvm {name} allow\n")
                 mgmt_obj = qubes.api.admin.QubesAdminAPI(
                     self.app, b"test-vm1", b"admin.vm.List", b"dom0", b""
                 )
@@ -241,7 +248,10 @@ class TC_00_VMs(AdminAPITestCase):
                     value,
                     "dom0 class=AdminVM state=Running "
                     "uuid=00000000-0000-0000-0000-000000000000\n"
-                    f"test-vm1 class=AppVM state=Halted uuid={self.vm.uuid}\n",
+                    f"backup class=AppVM state=Halted uuid={backup.uuid}\n"
+                    f"test-vm1 class=AppVM state=Halted uuid={self.vm.uuid}\n"
+                    f"test-vm2 class=AppVM state=Halted uuid={vm2.uuid}\n"
+                    f"test-vm3 class=AppVM state=Halted uuid={vm3.uuid}\n",
                 )
 
     def test_010_vm_property_list(self):
