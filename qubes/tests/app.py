@@ -1294,6 +1294,24 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
 
         self.assertNotIn("test-pool", self.app.pools)
 
+    def test_120_remotevm_sorted_after_dom0(self):
+        """A RemoteVM named before dom0 still sorts after it."""
+        remotevm = self.app.add_new_vm("RemoteVM", name="backup", label="blue")
+        dom0 = self.app.domains["dom0"]
+        self.assertLess(dom0, remotevm)
+        self.assertFalse(remotevm < dom0)
+        expected = [dom0, remotevm, self.appvm_alt, self.appvm, self.template]
+        self.assertEqual(list(self.app.domains), expected)
+        self.assertEqual(sorted(reversed(expected)), expected)
+
+        self.app.save()
+        app = qubes.Qubes("/tmp/qubestest.xml", offline_mode=True)
+        self.addCleanup(app.close)
+        self.assertEqual(
+            [(vm.name, vm.klass) for vm in app.domains],
+            [(vm.name, vm.klass) for vm in expected],
+        )
+
     def test_200_remove_template(self):
         self.app.add_new_vm(
             "AppVM", name="test-vm", template=self.template, label="red"

@@ -254,6 +254,18 @@ class TC_00_VMs(AdminAPITestCase):
                     f"test-vm3 class=AppVM state=Halted uuid={vm3.uuid}\n",
                 )
 
+    def test_003_vm_list_remotevm(self):
+        remotevm = self.app.add_new_vm("RemoteVM", name="backup", label="blue")
+        value = self.call_mgmt_func(b"admin.vm.List", b"dom0")
+        self.assertEqual(
+            value.splitlines()[:2],
+            [
+                "dom0 class=AdminVM state=Running "
+                "uuid=00000000-0000-0000-0000-000000000000",
+                f"backup class=RemoteVM state=Running uuid={remotevm.uuid}",
+            ],
+        )
+
     def test_010_vm_property_list(self):
         # this test is kind of stupid, but at least check if appropriate
         # admin-permission event is fired
