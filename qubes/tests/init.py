@@ -678,6 +678,15 @@ class TC_40_Utils_AsyncShield(qubes.tests.QubesTestCase):
 
 
 class TC_41_Utils_EntryPoint(qubes.tests.QubesTestCase):
+    def setUp(self):
+        super().setUp()
+        for cached in (
+            qubes.utils.get_entry_points,
+            qubes.utils.get_entry_point_one,
+        ):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+
     def test_000_duplicate_entry_points(self):
         epoints = (
             importlib.metadata.EntryPoint(

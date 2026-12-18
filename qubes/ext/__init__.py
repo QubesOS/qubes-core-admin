@@ -26,8 +26,8 @@ particular customer.
 """
 
 import collections
-import importlib.metadata
 import qubes.events
+import qubes.utils
 
 
 class Extension:
@@ -66,8 +66,7 @@ class Extension:
 
 def get_extensions():
     return set(
-        ext.load()()
-        for ext in importlib.metadata.entry_points(group="qubes.ext")
+        ext.load()() for ext in qubes.utils.get_entry_points("qubes.ext")
     )
 
 
