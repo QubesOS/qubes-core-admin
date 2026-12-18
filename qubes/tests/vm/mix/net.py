@@ -329,6 +329,34 @@ class TC_00_NetVMMixin(
             vm.is_preload = False
             del vm.features["deferred-netvm-original"]
 
+    @staticmethod
+    def _set_netvm_as_loaded(vm, netvm):
+        # loading qubes.xml skips the loop check of the netvm setter
+        vm.events_enabled = False
+        vm.netvm = netvm
+        vm.events_enabled = True
+
+    def test_147_netvm_loop_at_load(self):
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        vm.provides_network = True
+        vm.netvm = self.netvm1
+        self._set_netvm_as_loaded(self.netvm1, vm)
+        with self.assertLogs(vm.log, "ERROR"):
+            vm.on_domain_load_netvm_loop_check("domain-load")
+        self.assertIsNone(vm.netvm)
+        self.netvm1.on_domain_load_netvm_loop_check("domain-load")
+        self.assertIs(self.netvm1.netvm, vm)
+
+    def test_148_netvm_loop_elsewhere_at_load(self):
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        vm.netvm = self.netvm1
+        self._set_netvm_as_loaded(self.netvm1, self.netvm2)
+        self._set_netvm_as_loaded(self.netvm2, self.netvm1)
+        vm.on_domain_load_netvm_loop_check("domain-load")
+        self.assertIs(vm.netvm, self.netvm1)
+
     def test_150_ip(self):
         vm = self.get_vm()
         self.setup_netvms(vm)
