@@ -5720,7 +5720,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_payload:
             # should reject payload regardless of having argument or not
@@ -5764,7 +5764,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_argument:
             # should reject argument regardless of having payload or not
@@ -5807,7 +5807,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_payload:
             # should reject payload regardless of having argument or not
@@ -5841,7 +5841,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_with_no_argument:
             # should reject argument regardless of having payload or not
@@ -5890,7 +5890,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_for_dom0_only:
             # should reject call regardless of having payload or not
@@ -5974,7 +5974,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         vm_mock = unittest.mock.MagicMock()
         vm_mock.name = self.vm.name
         vm_mock.qid = self.vm.qid
-        vm_mock.__lt__ = lambda x, y: x.qid < y.qid
+        vm_mock.sort_key = self.vm.sort_key
         self.app.domains._dict[self.vm.qid] = vm_mock
         for method in methods_for_vm_only:
             # should reject payload regardless of having argument or not
