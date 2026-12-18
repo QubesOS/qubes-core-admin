@@ -54,6 +54,7 @@ import qubes.storage
 import qubes.storage.reflink
 import qubes.vm
 import qubes.vm.adminvm
+import qubes.vm.mix.net
 import qubes.vm.qubesvm
 import qubes.vm.templatevm
 
@@ -1000,7 +1001,7 @@ def _setter_default_netvm(app, prop, value):
             continue
         if not vm.property_is_default("netvm"):
             continue
-        if value == vm or value in app.domains.get_vms_connected_to(vm):
+        if qubes.vm.mix.net.is_connected_to(value, vm):
             raise qubes.exc.QubesPropertyValueError(
                 app, prop, value, "Network loop on '{!s}'".format(vm)
             )
