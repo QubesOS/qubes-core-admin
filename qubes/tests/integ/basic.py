@@ -1237,7 +1237,7 @@ class TC_05_StandaloneVMMixin(object):
         try:
             self.loop.run_until_complete(
                 self.testvm1.storage.resize(
-                    self.testvm1.volumes["root"], 20 * 1024**3
+                    self.testvm1.volumes["root"], 30 * 1024**3
                 )
             )
         except (
@@ -1246,14 +1246,14 @@ class TC_05_StandaloneVMMixin(object):
         ) as e:
             # exception object would leak VM reference
             self.fail(str(e))
-        self.assertEqual(self.testvm1.volumes["root"].size, 20 * 1024**3)
+        self.assertEqual(self.testvm1.volumes["root"].size, 30 * 1024**3)
         self.loop.run_until_complete(self.testvm1.start())
         # new_size in 1k-blocks
         new_size, _ = self.loop.run_until_complete(
             self.testvm1.run_for_stdio("df --output=size /|tail -n 1")
         )
         # some safety margin for FS metadata
-        self.assertGreater(int(new_size.strip()), 19 * 1024**2)
+        self.assertGreater(int(new_size.strip()), 29 * 1024**2)
 
     def test_101_resize_root_img_online(self):
         self.testvm1 = self.app.add_new_vm(
@@ -1271,7 +1271,7 @@ class TC_05_StandaloneVMMixin(object):
         try:
             self.loop.run_until_complete(
                 self.testvm1.storage.resize(
-                    self.testvm1.volumes["root"], 20 * 1024**3
+                    self.testvm1.volumes["root"], 30 * 1024**3
                 )
             )
         except (
@@ -1280,7 +1280,7 @@ class TC_05_StandaloneVMMixin(object):
         ) as e:
             # exception object would leak VM reference
             self.fail(str(e))
-        self.assertEqual(self.testvm1.volumes["root"].size, 20 * 1024**3)
+        self.assertEqual(self.testvm1.volumes["root"].size, 30 * 1024**3)
         # new_size in 1k-blocks
         new_size, _ = self.loop.run_until_complete(
             self.testvm1.run_for_stdio("df --output=size /|tail -n 1")
