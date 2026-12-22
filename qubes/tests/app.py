@@ -24,6 +24,7 @@ import os
 import tempfile
 from unittest import mock
 
+import libvirt
 import lxml.etree
 
 import qubes
@@ -1526,6 +1527,56 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
             self.app.default_netvm = netvm
             mock_detach.assert_not_called()
             mock_attach.assert_called()
+
+        self.app.default_netvm = None
+
+    def test_213_firewall_lookup_errors(self):
+        netvm1, netvm2 = [
+            self.app.add_new_vm(
+                "AppVM", name=name, template=self.template, label="red"
+            )
+            for name in ("netvm1", "netvm2")
+        ]
+        for netvm in (netvm1, netvm2):
+            netvm.provides_network = True
+            netvm.netvm = None
+        self.app.default_netvm = netvm1
+        # the template stays on netvm1, with the address of the first qube
+        self.template.netvm = netvm1
+        self.template.ip = self.appvm_alt.ip
+        qdb = netvm1._qdb_connection = TestQubesDB()
+        with (
+            mock.patch("qubes.vm.qubesvm.QubesVM.is_running", lambda x: True),
+            mock.patch(
+                "qubes.vm.mix.net.NetVMMixin.attach_network", autospec=True
+            ) as attach,
+            mock.patch("qubes.vm.mix.net.NetVMMixin.detach_network"),
+            mock.patch.object(
+                self.template, "is_running", side_effect=libvirt.libvirtError
+            ),
+            self.assertLogs(self.appvm_alt.log, "WARNING"),
+        ):
+            self.app.default_netvm = netvm2
+        # both qubes attempt to attach, and netvm1 blocks the second address
+        attach.assert_has_calls(
+            [mock.call(self.appvm_alt), mock.call(self.appvm)]
+        )
+        base = "/qubes-firewall/{}".format(self.appvm.ip)
+        self.assertEqual(
+            {k: v for k, v in qdb.data.items() if k.startswith(base)},
+            {base: "", base + "/policy": "drop"},
+        )
+        # a disposable with dispid 0 has no IPv4 address (vmid_to_ipv4())
+        dispvm = self.app.add_new_vm(
+            "DispVM", template=self.appvm, dispid=0, label="red", netvm=netvm1
+        )
+        with mock.patch.object(netvm1, "is_running", return_value=True):
+            for qube in (self.template, dispvm):
+                qube.on_domain_shutdown_net("domain-shutdown")
+            dispvm.netvm = None
+        base = "/qubes-firewall/{}".format(self.template.ip)
+        self.assertEqual(qdb.data[base + "/policy"], "drop")
+        self.assertIsNone(dispvm.netvm)
 
         self.app.default_netvm = None
 
