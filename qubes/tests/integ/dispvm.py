@@ -1828,6 +1828,29 @@ class TC_21_DispVM_Preload(DispVMHelpersMixin, qubes.tests.SystemTestCase):
         await self.wait_preload(preload_max)
         self.log.info("end")
 
+    def test_022_preload_discard_outdated_firewall(self):
+        """Discard preload if firewall differs with the disposable template."""
+        self.loop.run_until_complete(
+            self._test_022_preload_discard_outdated_firewall()
+        )
+
+    async def _test_022_preload_discard_outdated_firewall(self):
+        self.log.info("start")
+        self.log_preload()
+        preload_max = 1
+        self.disp_base.features["preload-dispvm-max"] = str(preload_max)
+        await self.wait_preload(preload_max)
+        preload_dispvm = self.disp_base.get_feat_preload()
+        self.disp_base.firewall.rules = []
+        self.disp_base.firewall.save()
+        dispvm = await asyncio.wait_for(
+            qubes.vm.dispvm.DispVM.from_appvm(self.disp_base), 30
+        )
+        self.assertNotIn(dispvm.name, preload_dispvm)
+        await dispvm.cleanup()
+        await self.wait_preload(preload_max)
+        self.log.info("end")
+
 
 def create_testcases_for_templates():
     return qubes.tests.create_testcases_for_templates(
