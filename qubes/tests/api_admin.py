@@ -3928,6 +3928,14 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         self.assertNotIn("", self.vm.tags)
         self.assertFalse(self.app.save.called)
 
+    def test_563_tag_set_created_by_removed_vm(self):
+        value = self.call_mgmt_func(
+            b"admin.vm.tag.Set", b"test-vm1", b"created-by-removed"
+        )
+        self.assertIsNone(value)
+        self.assertIn("created-by-removed", self.vm.tags)
+        self.assertTrue(self.app.save.called)
+
     def test_570_firewall_get(self):
         self.vm.firewall.save = unittest.mock.Mock()
         value = self.call_mgmt_func(b"admin.vm.firewall.Get", b"test-vm1", b"")
@@ -4906,6 +4914,22 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         self.assertEqual(old_preload, new_preload)
         self.assertIsNone(retval)
         self.assertEqual(1, mock_dispvm_start.call_count)
+
+    @unittest.mock.patch("qubes.storage.Storage.create")
+    def test_644_vm_create_disposable_creator_removed(self, mock_storage):
+        mock_storage.side_effect = self.dummy_coro
+        self.vm.template_for_dispvms = True
+        creator = self.app.add_new_vm(
+            "AppVM", label="red", name="test-vm2", template="test-template"
+        )
+        self.vm.tags.add("created-by-test-vm2")
+        del self.app.domains[creator]
+        retval = self.call_mgmt_func(b"admin.vm.CreateDisposable", b"test-vm1")
+        self.assertIn(retval, self.app.domains)
+        dispvm = self.app.domains[retval]
+        self.assertEqual(dispvm.template, self.vm)
+        self.assertIn("created-by-test-vm2", dispvm.tags)
+        self.assertTrue(self.app.save.called)
 
     def test_650_vm_device_set_mode_required(self):
         assignment = DeviceAssignment(

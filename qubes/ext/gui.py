@@ -213,7 +213,11 @@ class GUI(qubes.ext.Extension):
         features
         """
         # pylint: disable=unused-argument
-        created_by = vm.app.domains[tag.partition("created-by-")[2]]
+        try:
+            created_by = vm.app.domains[tag.partition("created-by-")[2]]
+        except KeyError:
+            # the tag outlives the qube it names
+            return
         if created_guivm := created_by.features.get("set-created-guivm", None):
             vm.guivm = vm.app.domains[created_guivm]
 
