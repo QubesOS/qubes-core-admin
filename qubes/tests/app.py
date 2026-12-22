@@ -1066,6 +1066,27 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
         finally:
             del netvm
 
+    def test_111_netvm_loop_indirect(self):
+        """Netvm loop through a qube that uses the default netvm"""
+        net_a, net_b, net_c = (
+            self.app.add_new_vm(
+                "AppVM",
+                name=name,
+                template=self.template,
+                label="red",
+                provides_network=True,
+            )
+            for name in ("test-net-a", "test-net-b", "test-net-c")
+        )
+        net_b.netvm = net_a
+        net_c.netvm = None
+        default_netvm = self.app.default_netvm
+        with self.assertRaises(qubes.exc.QubesPropertyValueError):
+            self.app.default_netvm = net_b
+        self.assertIs(self.app.default_netvm, default_netvm)
+        self.app.default_netvm = net_c
+        self.assertIs(self.app.default_netvm, net_c)
+
     def test_112_default_guivm(self):
         class MyTestHolder(qubes.tests.TestEmitter, qubes.PropertyHolder):
             default_guivm = qubes.property(
