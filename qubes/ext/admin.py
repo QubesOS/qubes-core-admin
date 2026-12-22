@@ -145,6 +145,15 @@ class AdminExtension(qubes.ext.Extension):
 
         return (filter_vms,)
 
+    @qubes.ext.handler("admin-permission:admin.vm.property.GetAll")
+    def filter_bulk_properties(self, vm, event, dest, bulk=False, **kwargs):
+        """Bulk requests bypass the per-destination qrexec check."""
+        if not bulk or vm.klass == "AdminVM":
+            return None
+        if self.policy_allows(vm, "admin.vm.property.GetAll", "+", dest.name):
+            return None
+        return (lambda prop: False,)
+
     @qubes.ext.handler("admin-permission:admin.Events")
     def admin_events(self, vm, event, arg, **kwargs):
         """When called with target 'dom0' (aka "get all events"),
