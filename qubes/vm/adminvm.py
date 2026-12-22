@@ -35,7 +35,7 @@ import qubes
 import qubes.exc
 import qubes.vm
 from qubes.vm.qubesvm import _setter_denied_list, _setter_kbd_layout
-from qubes.vm import LocalVM, BaseVM
+from qubes.vm import LocalVM
 
 
 def _default_maxmem(self):
@@ -146,14 +146,10 @@ class AdminVM(LocalVM):
     def __str__(self):
         return self.name
 
-    def __lt__(self, other: object):
-        if not isinstance(other, BaseVM):
-            return NotImplemented
+    @property
+    def sort_key(self):
         # order dom0 before anything
-        if not isinstance(other, AdminVM):
-            return True
-        assert self is other, "multiple instances of AdminVM?"
-        return False
+        return (0, self.name)
 
     @qubes.stateless_property
     def start_time(self) -> int:

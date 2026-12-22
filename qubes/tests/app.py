@@ -200,11 +200,15 @@ class TC_30_VMCollection(qubes.tests.QubesTestCase):
         self.assertCountEqual(self.vms.names(), ["testvm1", "testvm2"])
 
     def test_005_vms(self):
-        self.vms.add(self.testvm1)
+        testvm0 = qubes.tests.init.TestVM(None, None, qid=3, name="testvm0")
+        self.addCleanup(testvm0.close)
         self.vms.add(self.testvm2)
+        self.vms.add(testvm0)
+        self.vms.add(self.testvm1)
 
-        self.assertCountEqual(self.vms.vms(), [self.testvm1, self.testvm2])
-        self.assertCountEqual(self.vms.values(), [self.testvm1, self.testvm2])
+        by_name = [testvm0, self.testvm1, self.testvm2]
+        self.assertEqual(list(self.vms.vms()), by_name)
+        self.assertEqual(list(self.vms.values()), by_name)
 
     def test_006_items(self):
         self.vms.add(self.testvm1)
@@ -1314,6 +1318,24 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
         self.loop.run_until_complete(self.app.remove_pool("test-pool"))
 
         self.assertNotIn("test-pool", self.app.pools)
+
+    def test_120_remotevm_sorted_after_dom0(self):
+        """A RemoteVM named before dom0 still sorts after it."""
+        remotevm = self.app.add_new_vm("RemoteVM", name="backup", label="blue")
+        dom0 = self.app.domains["dom0"]
+        self.assertLess(dom0, remotevm)
+        self.assertFalse(remotevm < dom0)
+        expected = [dom0, remotevm, self.appvm_alt, self.appvm, self.template]
+        self.assertEqual(list(self.app.domains), expected)
+        self.assertEqual(sorted(reversed(expected)), expected)
+
+        self.app.save()
+        app = qubes.Qubes("/tmp/qubestest.xml", offline_mode=True)
+        self.addCleanup(app.close)
+        self.assertEqual(
+            [(vm.name, vm.klass) for vm in app.domains],
+            [(vm.name, vm.klass) for vm in expected],
+        )
 
     def test_200_remove_template(self):
         self.app.add_new_vm(

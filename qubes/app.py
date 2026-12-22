@@ -769,10 +769,10 @@ class VMCollection:
     def vms(self):
         """Iterate over all machines
 
-        vms are sorted by qid.
+        dom0 comes first, then the other qubes by name.
         """
 
-        return iter(sorted(self._dict.values()))
+        return iter(sorted(self._dict.values(), key=lambda vm: vm.sort_key))
 
     __iter__ = vms
     values = vms

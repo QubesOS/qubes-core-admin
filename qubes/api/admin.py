@@ -160,7 +160,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
             "{} class={} state={} uuid={}\n".format(
                 vm.name, vm.__class__.__name__, vm.get_power_state(), vm.uuid
             )
-            for vm in sorted(domains)
+            for vm in domains
         )
 
     @qubes.api.method(
