@@ -50,7 +50,13 @@ class JustEvaluateAllowResolution(parser.AllowResolution):
         pass
 
 
-PROTECTED_TAG_PREFIXES = ("created-by-", "guivm-", "audiovm-", "relayvm-")
+PROTECTED_TAG_PREFIXES = (
+    "created-by-",
+    "guivm-",
+    "audiovm-",
+    "relayvm-",
+    "backup-restore-",
+)
 
 
 class AdminExtension(qubes.ext.Extension):

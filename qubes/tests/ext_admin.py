@@ -70,7 +70,12 @@ class TC_50_Admin(qubes.tests.QubesTestCase):
 
     def test_001_derived_tags_permission(self):
         dom0 = mock.MagicMock(spec=qubes.vm.adminvm.AdminVM)
-        for tag in ("guivm-sys-gui", "audiovm-sys-audio", "relayvm-sys-relay"):
+        for tag in (
+            "guivm-sys-gui",
+            "audiovm-sys-audio",
+            "relayvm-sys-relay",
+            "backup-restore-mgmt",
+        ):
             for event in (
                 "admin-permission:admin.vm.tag.Set",
                 "admin-permission:admin.vm.tag.Remove",
