@@ -29,6 +29,9 @@ import qubes.api.admin
 import qubes.vm.dispvm
 import qubes.vm.qubesvm
 
+# Templates request fewer than 100 features in one call.
+MAX_REQUESTED_FEATURES = 1024
+
 
 class QubesMiscAPI(qubes.api.AbstractQubesAPI):
     SOCKNAME = "/var/run/qubesd.misc.sock"
@@ -54,6 +57,10 @@ class QubesMiscAPI(qubes.api.AbstractQubesAPI):
         prefix = "/features-request/"
 
         keys = self.src.untrusted_qdb.list(prefix)
+        self.enforce(
+            len(keys) <= MAX_REQUESTED_FEATURES,
+            reason="Too many features requested",
+        )
         try:
             untrusted_features = {
                 key[len(prefix) :]: self.src.untrusted_qdb.read(key).decode(
