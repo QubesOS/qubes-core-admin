@@ -21,6 +21,10 @@ policy.RegisterArgument *           @anyvm          dom0        deny
 # Example of policy: qubes.ConnectTCP +22 mytcp-client @default allow target=mytcp-server
 qubes.ConnectTCP        *           @anyvm          @anyvm      deny
 
+# WARNING: qubes.ConnectUDP has similar risks as qubes.ConnectTCP
+# Example of policy: qubes.ConnectUDP +53 myudp-client @default allow target=myudp-server
+qubes.ConnectUDP        *           @anyvm          @anyvm      deny
+
 # VM advertise its supported features
 qubes.FeaturesRequest   *           @anyvm	        dom0	    allow
 
