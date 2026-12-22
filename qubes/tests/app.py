@@ -1315,6 +1315,35 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
 
         self.assertNotIn("test-pool", self.app.pools)
 
+    def test_120_dispvm_guivm_tags(self):
+        self.appvm_alt.guivm = "dom0"
+        self.app.default_guivm = self.appvm_alt
+        for guivm, expected in (
+            ("dom0", {"guivm-dom0"}),
+            (None, set()),
+        ):
+            with self.subTest(guivm=guivm):
+                self.appvm.guivm = guivm
+                dispvm = self.app.add_new_vm("DispVM", template=self.appvm)
+                self.assertEqual(
+                    {t for t in dispvm.tags if t.startswith("guivm-")},
+                    expected,
+                )
+
+    def test_121_dispvm_audiovm_tags(self):
+        self.app.default_audiovm = self.appvm_alt
+        for audiovm, expected in (
+            ("dom0", {"audiovm-dom0"}),
+            (None, set()),
+        ):
+            with self.subTest(audiovm=audiovm):
+                self.appvm.audiovm = audiovm
+                dispvm = self.app.add_new_vm("DispVM", template=self.appvm)
+                self.assertEqual(
+                    {t for t in dispvm.tags if t.startswith("audiovm-")},
+                    expected,
+                )
+
     def test_200_remove_template(self):
         self.app.add_new_vm(
             "AppVM", name="test-vm", template=self.template, label="red"
