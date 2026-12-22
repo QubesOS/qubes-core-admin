@@ -678,6 +678,15 @@ class TC_40_Utils_AsyncShield(qubes.tests.QubesTestCase):
 
 
 class TC_41_Utils_EntryPoint(qubes.tests.QubesTestCase):
+    def setUp(self):
+        super().setUp()
+        for cached in (
+            qubes.utils.get_entry_points,
+            qubes.utils.get_entry_point_one,
+        ):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+
     def test_000_duplicate_entry_points(self):
         epoints = (
             importlib.metadata.EntryPoint(
@@ -701,6 +710,30 @@ class TC_41_Utils_EntryPoint(qubes.tests.QubesTestCase):
         ):
             with self.assertRaises(KeyError):
                 qubes.utils.get_entry_point_one("qubes.vm", "Missing")
+
+    def test_002_entry_points_read_once(self):
+        epoints = importlib.metadata.EntryPoints(
+            (
+                importlib.metadata.EntryPoint(
+                    name="Base", value="qubes.vm:BaseVM", group="qubes.vm"
+                ),
+                importlib.metadata.EntryPoint(
+                    name="Local", value="qubes.vm:LocalVM", group="qubes.vm"
+                ),
+            )
+        )
+        with unittest.mock.patch(
+            "importlib.metadata.entry_points", side_effect=epoints.select
+        ) as entry_points:
+            self.assertIs(
+                qubes.utils.get_entry_point_one("qubes.vm", "Base"),
+                qubes.vm.BaseVM,
+            )
+            self.assertIs(
+                qubes.utils.get_entry_point_one("qubes.vm", "Local"),
+                qubes.vm.LocalVM,
+            )
+        entry_points.assert_called_once_with(group="qubes.vm")
 
 
 class TC_42_Utils_Timezone(qubes.tests.QubesTestCase):

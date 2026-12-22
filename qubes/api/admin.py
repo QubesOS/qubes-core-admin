@@ -35,7 +35,6 @@ from ctypes import CDLL, c_bool
 
 import libvirt
 import lxml.etree
-import importlib.metadata
 import yaml
 
 import qubes.api
@@ -136,7 +135,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     async def vmclass_list(self):
         """List all VM classes"""
         entrypoints = self.fire_event_for_filter(
-            importlib.metadata.entry_points(group=qubes.vm.VM_ENTRY_POINT)
+            qubes.utils.get_entry_points(qubes.vm.VM_ENTRY_POINT)
         )
 
         return "".join("{}\n".format(ep.name) for ep in entrypoints)
@@ -1564,9 +1563,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         "admin.vm.Create.{endpoint}",
         endpoints=(
             ep.name
-            for ep in importlib.metadata.entry_points(
-                group=qubes.vm.VM_ENTRY_POINT
-            )
+            for ep in qubes.utils.get_entry_points(qubes.vm.VM_ENTRY_POINT)
         ),
         wants_arg=None,
         wants_payload=None,
@@ -1583,9 +1580,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         "admin.vm.CreateInPool.{endpoint}",
         endpoints=(
             ep.name
-            for ep in importlib.metadata.entry_points(
-                group=qubes.vm.VM_ENTRY_POINT
-            )
+            for ep in qubes.utils.get_entry_points(qubes.vm.VM_ENTRY_POINT)
         ),
         wants_arg=None,
         wants_payload=None,
@@ -1846,7 +1841,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         details: bool = self.arg == "details"
 
         entrypoints = self.fire_event_for_filter(
-            importlib.metadata.entry_points(group="qubes.devices")
+            qubes.utils.get_entry_points("qubes.devices")
         )
 
         if not details:
@@ -1880,8 +1875,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Available",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=None,
         wants_payload=False,
@@ -1919,8 +1913,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Assigned",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=None,
         wants_payload=False,
@@ -1974,8 +1967,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Attached",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=None,
         wants_payload=False,
@@ -2038,8 +2030,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Assign",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=True,
         wants_payload=True,
@@ -2106,8 +2097,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Unassign",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=True,
         wants_payload=False,
@@ -2134,8 +2124,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Attach",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=True,
         wants_payload=None,
@@ -2164,8 +2153,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Detach",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=True,
         wants_payload=False,
@@ -2190,8 +2178,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.device.{endpoint}.Set.assignment",
         endpoints=(
-            ep.name
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            ep.name for ep in qubes.utils.get_entry_points("qubes.devices")
         ),
         wants_arg=True,
         wants_payload=True,

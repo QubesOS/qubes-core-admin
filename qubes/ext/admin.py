@@ -16,12 +16,11 @@
 #
 # You should have received a copy of the GNU Lesser General Public
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
-import importlib
-
 import qubes.api
 import qubes.api.internal
 import qubes.exc
 import qubes.ext
+import qubes.utils
 import qubes.vm.adminvm
 from qrexec.policy import utils, parser
 
@@ -236,7 +235,7 @@ class AdminExtension(qubes.ext.Extension):
     @qubes.ext.handler(
         *(
             f"admin-permission:admin.vm.device.{ep.name}.Attach"
-            for ep in importlib.metadata.entry_points(group="qubes.devices")
+            for ep in qubes.utils.get_entry_points("qubes.devices")
         )
     )
     def on_device_attach(self, vm, event, dest, arg, device, mode, **kwargs):
