@@ -1289,10 +1289,69 @@ class TC_05_StandaloneVMMixin(object):
         self.assertGreater(int(new_size.strip()), 19 * 1024**2)
 
 
+class TC_06_TemplateVMMixin(object):
+    def setUp(self):
+        super().setUp()
+        self.init_default_template(self.template)
+
+    def test_100_resize_root_offline(self):
+        self.tpl = self.app.add_new_vm(
+            qubes.vm.templatevm.TemplateVM,
+            name=self.make_vm_name("tpl"),
+            label="red",
+        )
+        self.tpl.features.update(self.app.default_template.features)
+        self.loop.run_until_complete(
+            self.tpl.clone_disk_files(self.app.default_template)
+        )
+        self.testvm1 = self.app.add_new_vm(
+            qubes.vm.appvm.AppVM,
+            name=self.make_vm_name("vm1"),
+            label="red",
+            template=self.tpl,
+        )
+        self.loop.run_until_complete(self.testvm1.create_on_disk())
+        self.app.save()
+        try:
+            self.loop.run_until_complete(
+                self.tpl.storage.resize(self.tpl.volumes["root"], 30 * 1024**3)
+            )
+        except (
+            subprocess.CalledProcessError,
+            qubes.exc.StoragePoolException,
+        ) as e:
+            # exception object would leak VM reference
+            self.fail(str(e))
+        self.assertEqual(self.tpl.volumes["root"].size, 30 * 1024**3)
+        # First check AppVM before template is started
+        self.loop.run_until_complete(self.testvm1.start())
+        # new_size in 1k-blocks
+        new_size, _ = self.loop.run_until_complete(
+            self.testvm1.run_for_stdio("df --output=size /|tail -n 1")
+        )
+        # some safety margin for FS metadata
+        self.assertGreater(int(new_size.strip()), 19 * 1024**2)
+
+        # Then start the template
+        self.loop.run_until_complete(self.tpl.start())
+        # new_size in 1k-blocks
+        new_size, _ = self.loop.run_until_complete(
+            self.tpl.run_for_stdio("df --output=size /|tail -n 1")
+        )
+        # some safety margin for FS metadata
+        self.assertGreater(int(new_size.strip()), 19 * 1024**2)
+
+
 def create_testcases_for_templates():
     yield from qubes.tests.create_testcases_for_templates(
         "TC_05_StandaloneVM",
         TC_05_StandaloneVMMixin,
+        qubes.tests.SystemTestCase,
+        module=sys.modules[__name__],
+    )
+    yield from qubes.tests.create_testcases_for_templates(
+        "TC_06_TemplateVMMixin",
+        TC_06_TemplateVMMixin,
         qubes.tests.SystemTestCase,
         module=sys.modules[__name__],
     )
