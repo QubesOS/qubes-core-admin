@@ -4344,7 +4344,7 @@ running and private volume snapshots are disabled. Backup will fail!\n"
                                     b"dom0",
                                     b"testprofile",
                                 )
-                                mock_check_call.assert_called_once()
+                                mock_check_call.assert_not_called()
 
     @unittest.mock.patch("qubes.utils.get_disk_usage")
     @unittest.mock.patch("pwd.getpwnam")

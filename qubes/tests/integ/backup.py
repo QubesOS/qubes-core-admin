@@ -19,12 +19,14 @@
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 
+import glob
 import hashlib
 import logging
 import multiprocessing
 
 import os
 import shutil
+import subprocess
 
 import sys
 
@@ -592,6 +594,50 @@ class TC_00_Backup(BackupTestsMixin, qubes.tests.SystemTestCase):
                 target=os.path.join(home_dir, "somedir"),
                 expect_failure=True,
             )
+
+    def backup_restore_dom0_home(self, user_info):
+        """Back up dom0 and restore its home, return the restored home"""
+        restore_pattern = os.path.join(user_info.pw_dir, "home-restore-*")
+        # do not write it into dom0 home itself...
+        os.mkdir("/var/tmp/test-backup")
+        self.backupdir = "/var/tmp/test-backup"
+        self.make_backup([self.app.domains[0]])
+        old_restore_dirs = set(glob.glob(restore_pattern))
+        self.restore_backup()
+        (restore_dir,) = set(glob.glob(restore_pattern)) - old_restore_dirs
+        self.addCleanup(shutil.rmtree, restore_dir)
+        return os.path.join(restore_dir, "dom0-home", user_info.pw_name)
+
+    def test_102_backup_dom0_root_owned_file(self):
+        """Root-owned file in dom0 home keeps its owner and is restored"""
+        local_user = grp.getgrnam("qubes").gr_mem[0]
+        user_info = pwd.getpwnam(local_user)
+        path = os.path.join(user_info.pw_dir, "test-inst-root-owned")
+        self.create_local_file(path, "root-owned\n", mode="x")
+        os.chmod(path, 0o600)
+        restored_home = self.backup_restore_dom0_home(user_info)
+        # backup must not modify the original file
+        self.assertEqual(os.stat(path).st_uid, 0)
+        restored = os.path.join(restored_home, os.path.basename(path))
+        self.assertEqual(os.stat(restored).st_uid, user_info.pw_uid)
+        with open(restored) as f:
+            self.assertEqual(f.read(), "root-owned\n")
+
+    def test_103_backup_dom0_immutable_file(self):
+        """Immutable file in dom0 home does not break backup"""
+        local_user = grp.getgrnam("qubes").gr_mem[0]
+        user_info = pwd.getpwnam(local_user)
+        path = os.path.join(user_info.pw_dir, "test-inst-immutable")
+        self.create_local_file(path, "immutable\n", mode="x")
+        subprocess.check_call(["chattr", "+i", path])
+        self.addCleanup(subprocess.check_call, ["chattr", "-i", path])
+        restored_home = self.backup_restore_dom0_home(user_info)
+        # backup must not modify the original file
+        flags = subprocess.check_output(["lsattr", path]).split()[0]
+        self.assertIn(b"i", flags)
+        restored = os.path.join(restored_home, os.path.basename(path))
+        with open(restored) as f:
+            self.assertEqual(f.read(), "immutable\n")
 
     def test_200_restore_over_existing_directory(self):
         """
