@@ -20,6 +20,8 @@
 # License along with this library; if not, see <https://www.gnu.org/licenses/>.
 #
 import ipaddress
+import os
+import tempfile
 from unittest import mock
 from unittest.mock import patch
 
@@ -404,6 +406,25 @@ class TC_00_NetVMMixin(
             ):
                 mock_vmm.is_xen = True
                 self.loop.run_until_complete(vm.netvm.shutdown())
+
+    def test_190_domain_load_firewall_broken(self):
+        vm = self.get_vm()
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch("qubes.config.qubes_base_dir", tmpdir),
+        ):
+            os.makedirs(vm.dir_path)
+            with open(
+                os.path.join(vm.dir_path, vm.firewall_conf),
+                "w",
+                encoding="ascii",
+            ) as conf:
+                conf.write('<firewall version="3"/>')
+            with self.assertLogs(vm.log, "WARNING"):
+                vm.fire_event("domain-load")
+            # using the firewall must still fail, not give the default rules
+            with self.assertRaises(qubes.exc.QubesVMError):
+                vm.firewall.qdb_entries()
 
     def test_200_vmid_to_ipv4(self):
         testcases = (
