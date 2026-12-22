@@ -410,6 +410,15 @@ class QubesInternalAPI(qubes.api.AbstractQubesAPI):
                 continue
             if not isinstance(vm, qubes.vm.LocalVM):
                 continue
+            # The timer that ends temporary (expire=) firewall rules stops
+            # while the system sleeps. Saving drops the rules that expired
+            # meanwhile and re-arms the timer for the others. The resume
+            # tasks start after this loop, so every save comes first.
+            try:
+                if any(rule.expire for rule in vm.firewall.rules):
+                    vm.firewall.save()
+            except Exception as e:  # pylint: disable=broad-except
+                vm.log.warning("Failed to expire firewall rules: %s", str(e))
             if vm.name in previously_paused:
                 continue
             if vm.get_power_state() in ["Paused", "Suspended"]:
