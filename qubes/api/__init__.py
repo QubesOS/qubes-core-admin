@@ -223,8 +223,8 @@ class AbstractQubesAPI:
         #: callback for sending events if applicable
         self.send_event = send_event
 
-        #: is this operation cancellable?
-        self.cancellable = False
+        self._cancel_requested = False
+        self._cancellable = False
 
         candidates = list(self.list_methods(self.method))
 
@@ -311,8 +311,21 @@ class AbstractQubesAPI:
         self._running_handler = asyncio.ensure_future(handler(self, **kwargs))
         return self._running_handler
 
+    @property
+    def cancellable(self):
+        """is this operation cancellable?"""
+        return self._cancellable
+
+    @cancellable.setter
+    def cancellable(self, value):
+        self._cancellable = value
+        # cancel() came before the handler started
+        if value and self._cancel_requested:
+            self._running_handler.cancel()
+
     def cancel(self):
         """If operation is cancellable, interrupt it"""
+        self._cancel_requested = True
         if self.cancellable and self._running_handler is not None:
             self._running_handler.cancel()
 
