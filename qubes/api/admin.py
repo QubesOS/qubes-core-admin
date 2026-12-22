@@ -77,7 +77,7 @@ class QubesMgmtEventsDispatcher:
             return
         if event.startswith("device-list-attached:"):
             return
-        if event in ("domain-is-fully-usable",):
+        if event in ("domain-is-fully-usable", "features-request"):
             return
 
         if not list(
