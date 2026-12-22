@@ -175,6 +175,7 @@ class PCIDevice(qubes.device_protocol.DeviceInfo):
                 port_id=port_id,
                 devclass="pci",
             )
+        self._hostdev_details_xmldesc = None
 
         super().__init__(port)
 
@@ -234,6 +235,18 @@ class PCIDevice(qubes.device_protocol.DeviceInfo):
             result = self._product
         return result
 
+    def hostdev_details_xmldesc(self) -> str:
+        if self._hostdev_details_xmldesc is None:
+            assert self.backend_domain
+            assert self.libvirt_name
+            self._hostdev_details_xmldesc = (
+                self.backend_domain.app.vmm.libvirt_conn.nodeDeviceLookupByName(
+                    self.libvirt_name
+                ).XMLDesc()
+            )
+        assert self._hostdev_details_xmldesc
+        return self._hostdev_details_xmldesc
+
     @property
     def interfaces(self) -> List[qubes.device_protocol.DeviceInterface]:
         """
@@ -249,13 +262,8 @@ class PCIDevice(qubes.device_protocol.DeviceInfo):
                         "******", devclass="pci"
                     )
                 ]
-            hostdev_details = (
-                self.backend_domain.app.vmm.libvirt_conn.nodeDeviceLookupByName(
-                    self.libvirt_name
-                )
-            )
             interface_encoding = pcidev_interface(
-                lxml.etree.fromstring(hostdev_details.XMLDesc())
+                lxml.etree.fromstring(self.hostdev_details_xmldesc())
             )
             self._interfaces = [
                 qubes.device_protocol.DeviceInterface(
@@ -282,14 +290,10 @@ class PCIDevice(qubes.device_protocol.DeviceInfo):
     @property
     def description(self):
         if self._description is None:
-            hostdev_details = (
-                self.backend_domain.app.vmm.libvirt_conn.nodeDeviceLookupByName(
-                    self.libvirt_name
-                )
-            )
             self._description = _device_desc(
-                lxml.etree.fromstring(hostdev_details.XMLDesc())
+                lxml.etree.fromstring(self.hostdev_details_xmldesc())
             )
+
         return self._description
 
     @property  # type: ignore[misc]
@@ -331,14 +335,9 @@ class PCIDevice(qubes.device_protocol.DeviceInfo):
         ):
             # don't cache these values
             return result
-        hostdev_details = (
-            self.backend_domain.app.vmm.libvirt_conn.nodeDeviceLookupByName(
-                self.libvirt_name
-            )
-        )
 
         # Data successfully loaded, cache these values
-        hostdev_xml = lxml.etree.fromstring(hostdev_details.XMLDesc())
+        hostdev_xml = lxml.etree.fromstring(self.hostdev_details_xmldesc())
 
         self._vendor = result["vendor"] = (
             hostdev_xml.findtext("capability/vendor") or unknown
@@ -367,6 +366,8 @@ class PCIDeviceExtension(qubes.ext.Extension):
         super().__init__()
         # lazy load this
         self.pci_classes = {}
+        self._all_devices = []
+        self._attached = {}
 
     @qubes.ext.handler("device-list:pci")
     def on_device_list_pci(self, vm, event):
@@ -375,12 +376,19 @@ class PCIDeviceExtension(qubes.ext.Extension):
         if vm.qid != 0:
             return
 
+        if self._all_devices:
+            yield from self._all_devices
+            return
+
+        devices = []
         for libvirt_name in vm.app.vmm.libvirt_conn.listDevices("pci"):
             try:
-                yield PCIDevice(
+                dev = PCIDevice(
                     Port(backend_domain=vm, port_id=None, devclass="pci"),
                     libvirt_name=libvirt_name,
                 )
+                yield dev
+                devices.append(dev)
             except UnsupportedDevice as e:
                 if libvirt_name not in unsupported_devices_warned:
                     vm.log.warning(
@@ -390,12 +398,23 @@ class PCIDeviceExtension(qubes.ext.Extension):
             except DeviceNotFound:
                 # libvirt still lists a device that is gone from sysfs
                 continue
+        # cache only a complete list
+        self._all_devices = devices
 
     @qubes.ext.handler("device-get:pci")
     def on_device_get_pci(self, vm, event, port_id):
         # pylint: disable=unused-argument
         if not vm.app.vmm.offline_mode:
             yield _cache_get(vm, port_id)
+
+    @qubes.ext.handler(
+        "device-attach:pci", "device-detach:pci", "domain-shutdown"
+    )
+    def on_attached_changed(self, vm, event, **kwargs):
+        # pylint: disable=unused-argument
+        # read the attached devices from libvirt at the next listing;
+        # assignments can also change while the qube is halted
+        self._attached.pop(vm, None)
 
     @qubes.ext.handler("device-list-attached:pci")
     def on_device_list_attached(
@@ -404,6 +423,12 @@ class PCIDeviceExtension(qubes.ext.Extension):
         # pylint: disable=unused-argument
         if not vm.is_running() or isinstance(vm, qubes.vm.adminvm.AdminVM):
             return
+
+        if vm in self._attached:
+            yield from self._attached[vm]
+            return
+
+        listed: list[tuple[qubes.device_protocol.DeviceInfo, dict]] = []
         xml_desc = lxml.etree.fromstring(vm.libvirt_domain.XMLDesc())
 
         for hostdev in xml_desc.findall(
@@ -441,6 +466,9 @@ class PCIDeviceExtension(qubes.ext.Extension):
                     Port(vm.app.domains[0], e.args[0], "pci"),
                 )
             yield dev, {}
+            listed.append((dev, {}))
+        # cache only a complete list
+        self._attached[vm] = listed
 
     @qubes.ext.handler("device-pre-attach:pci")
     def on_device_pre_attached_pci(self, vm, event, device, options):
@@ -581,6 +609,8 @@ class PCIDeviceExtension(qubes.ext.Extension):
     def on_app_close(self, app, event):
         # pylint: disable=unused-argument
         _cache_get.cache_clear()
+        self._all_devices = []
+        self._attached.clear()
 
 
 # FIXME: needs to be smarter when pci-hotplug arrives

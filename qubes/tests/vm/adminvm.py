@@ -79,6 +79,29 @@ class TC_00_AdminVM(qubes.tests.QubesTestCase):
     def test_001_property_icon(self):
         self.assertEqual(self.vm.icon, "adminvm-black")
 
+    def test_002_property_virt_mode(self):
+        for error in (FileNotFoundError, OSError):
+            with self.subTest(error=error), unittest.mock.patch(
+                "builtins.open", side_effect=error
+            ):
+                self.assertEqual(self.vm.virt_mode, "")
+        with unittest.mock.patch(
+            "builtins.open", unittest.mock.mock_open(read_data="PV\n")
+        ) as mock_open:
+            for _ in range(3):
+                self.assertEqual(self.vm.virt_mode, "pv")
+        mock_open.assert_called_once_with(
+            "/sys/hypervisor/guest_type", encoding="ascii"
+        )
+        with self.assertRaises(qubes.exc.QubesPropertyValueError):
+            self.vm.virt_mode = "pvh"
+
+    def test_003_property_virt_mode_pvh(self):
+        with unittest.mock.patch(
+            "builtins.open", unittest.mock.mock_open(read_data="PVH\n")
+        ):
+            self.assertEqual(self.vm.virt_mode, "pvh")
+
     def test_100_xid(self):
         self.assertEqual(self.vm.xid, 0)
 

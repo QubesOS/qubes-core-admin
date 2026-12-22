@@ -120,6 +120,28 @@ class TC_00_Devices_PCI(qubes.tests.SystemTestCase):
         with self.assertRaises(qubes.exc.QubesVMNotRunningError):
             self.loop.run_until_complete(dev_col.attach(self.assignment))
 
+    def test_012_attachments_after_restarts(self):
+        """Each start lists the assignment changed while the qube was halted."""
+        dev_col = self.vm.devices["pci"]
+
+        def attached():
+            return [ass.device for ass in dev_col.get_attached_devices()]
+
+        self.loop.run_until_complete(self.vm.start())
+        self.assertNotIn(self.dev, attached())
+        self.loop.run_until_complete(self.vm.shutdown(wait=True))
+
+        self.loop.run_until_complete(dev_col.assign(self.assignment))
+        self.app.save()
+        self.loop.run_until_complete(self.vm.start())
+        self.assertIn(self.dev, attached())
+        self.loop.run_until_complete(self.vm.shutdown(wait=True))
+
+        self.loop.run_until_complete(dev_col.unassign(self.assignment))
+        self.app.save()
+        self.loop.run_until_complete(self.vm.start())
+        self.assertNotIn(self.dev, attached())
+
     def test_020_attach_online_persistent(self):
         self.loop.run_until_complete(self.vm.start())
         dev_col = self.vm.devices["pci"]

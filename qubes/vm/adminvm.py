@@ -139,6 +139,7 @@ class AdminVM(LocalVM):
         self._qdb_connection = None
         self._libvirt_domain = None
         self._start_time = None
+        self._virt_mode = None
 
         if not self.app.vmm.offline_mode:
             self.start_qdb_watch()
@@ -188,6 +189,19 @@ class AdminVM(LocalVM):
         """freedesktop icon name, suitable for use in
         :py:meth:`PyQt4.QtGui.QIcon.fromTheme`"""
         return "adminvm-black"
+
+    @qubes.stateless_property
+    def virt_mode(self) -> str:
+        """Virtualisation mode of dom0, as reported by the kernel in
+        ``/sys/hypervisor/guest_type``, or empty if it can't be read."""
+        if self._virt_mode is not None:
+            return self._virt_mode
+        try:
+            with open("/sys/hypervisor/guest_type", encoding="ascii") as file:
+                self._virt_mode = file.read().strip().lower()
+        except OSError:
+            return ""
+        return self._virt_mode
 
     @property
     def libvirt_domain(self):

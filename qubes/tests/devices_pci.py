@@ -35,6 +35,7 @@ import qubes.devices
 from qubes.device_protocol import (
     DeviceInterface,
     DeviceAssignment,
+    Port,
     VirtualDevice,
     UnknownDevice,
 )
@@ -83,6 +84,16 @@ PCI_XML = """<device>
   </capability>
 </device>
 """
+
+
+def hostdevs_xml(*addresses):
+    """Domain XML with a PCI hostdev at each (domain, bus, slot, function)"""
+    hostdevs = "".join(
+        "<hostdev type='pci'><source><address domain='0x{}' bus='0x{}' "
+        "slot='0x{}' function='0x{}'/></source></hostdev>".format(*address)
+        for address in addresses
+    )
+    return "<domain><devices>{}</devices></domain>".format(hostdevs)
 
 
 def mock_file_open(filename: str, *_args, **_kwargs):
@@ -263,6 +274,13 @@ class TC_10_PCI(qubes.tests.QubesTestCase):
         )
         self.assertEqual(devices[0].device_id, "0x8086:0x8cb1::p0c0330")
 
+        # the next listing reuses the device and its node data
+        (again,) = self.ext.on_device_list_pci(vm, "device-list:pci")
+        self.assertEqual(again.serialize(), devices[0].serialize())
+        conn = vm.app.vmm.libvirt_conn
+        self.assertEqual(conn.listDevices.call_count, 1)
+        self.assertEqual(conn.nodeDeviceLookupByName.call_count, 1)
+
         not_dom0 = self.appvm
         devices = list(self.ext.on_device_list_pci(not_dom0, "device-list:pci"))
         self.assertEqual(devices, [])
@@ -440,6 +458,68 @@ class TC_10_PCI(qubes.tests.QubesTestCase):
                 ).replace(".", "_")
                 self.assertEqual(dev.libvirt_name, "pci_" + sbdf)
             del not_dom0
+
+    def list_attached_ports(self, vm):
+        return [
+            dev.port_id
+            for dev, _ in self.ext.on_device_list_attached(
+                vm, "device-list-attached:pci"
+            )
+        ]
+
+    def test_005_list_attached_after_attach_detach(self):
+        """Attach and detach make the next listing read libvirt again."""
+        vm = self.appvm
+        vm._libvirt_domain = mock.Mock()
+        xml = vm._libvirt_domain.XMLDesc
+        xml.return_value = hostdevs_xml(("0000", "00", "14", "0"))
+        with mock.patch.object(vm, "is_running", return_value=True):
+            self.assertEqual(self.list_attached_ports(vm), ["00_14.0"])
+            self.assertEqual(self.list_attached_ports(vm), ["00_14.0"])
+            self.assertEqual(xml.call_count, 1)
+
+            xml.return_value = hostdevs_xml(
+                ("0000", "00", "14", "0"), ("0000", "00", "0d", "0")
+            )
+            self.ext.on_attached_changed(
+                vm, "device-attach:pci", device=None, options={}
+            )
+            self.assertEqual(
+                self.list_attached_ports(vm), ["00_14.0", "00_0d.0"]
+            )
+
+            xml.return_value = hostdevs_xml(("0000", "00", "0d", "0"))
+            self.ext.on_attached_changed(
+                vm, "device-detach:pci", port=Port(self.dom0, "00_14.0", "pci")
+            )
+            self.assertEqual(self.list_attached_ports(vm), ["00_0d.0"])
+        self.assertEqual(xml.call_count, 3)
+
+    def test_006_list_attached_after_shutdown(self):
+        """A change of assignment while the qube is halted is listed."""
+        vm = self.appvm
+        vm._libvirt_domain = mock.Mock()
+        vm._libvirt_domain.XMLDesc.return_value = hostdevs_xml(
+            ("0000", "00", "14", "0")
+        )
+        with mock.patch.object(vm, "is_running", return_value=True):
+            self.assertEqual(self.list_attached_ports(vm), ["00_14.0"])
+            self.ext.on_attached_changed(vm, "domain-shutdown")
+            # unassigned while halted, then started again
+            vm._libvirt_domain.XMLDesc.return_value = hostdevs_xml()
+            self.assertEqual(self.list_attached_ports(vm), [])
+
+    def test_007_list_attached_failure_not_cached(self):
+        """A listing that fails half way is not cached."""
+        vm = self.appvm
+        vm._libvirt_domain = mock.Mock()
+        vm._libvirt_domain.XMLDesc.return_value = hostdevs_xml(
+            ("0000", "00", "14", "0"), ("10000", "00", "14", "0")
+        )
+        with mock.patch.object(vm, "is_running", return_value=True):
+            for _ in range(2):
+                with self.assertRaises(qubes.ext.pci.UnsupportedDevice):
+                    self.list_attached_ports(vm)
 
     def _mock_fire_event(self, vm, event, pre_event=False, **kwargs):
         if event == "device-get:pci":
