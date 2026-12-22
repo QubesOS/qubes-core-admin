@@ -1105,6 +1105,45 @@ class VmNetworkingMixin:
         self.loop.run_until_complete(self.start_vm(self.proxy))
         self.assertEqual(self.run_cmd(self.testvm1, self.ping_ip), 0)
 
+    def _stubdom_vifs(self):
+        return self.app.vmm.xs.ls(
+            "", "/local/domain/{}/device/vif".format(self.testvm1.stubdom_xid)
+        )
+
+    def _dynamic_netvm_change(self):
+        self.assertEqual(self.run_cmd(self.testvm1, self.ping_ip), 0)
+        self.testvm1.netvm = self.testnetvm2
+        # only the new netvm can answer now
+        cmd = "ip addr del {}/24 dev test0".format(self.test_ip)
+        self.assertEqual(self.run_cmd(self.testnetvm, cmd), 0)
+        self.assertEqual(self.run_cmd(self.testvm1, self.ping_deadline_ip), 0)
+
+    def test_115_dynamic_netvm_change_hvm(self):
+        """Change netvm of a running HVM
+
+        Linux unplugs the emulated network card at boot and uses the Xen PV
+        network driver, so the traffic goes through the HVM's own vif.
+        """
+        self.testvm1.virt_mode = "hvm"
+        self.loop.run_until_complete(self.start_vm(self.testvm1))
+        self.assertFalse(self._stubdom_vifs())
+        self._dynamic_netvm_change()
+
+    def test_116_dynamic_netvm_change_hvm_emulated_nic(self):
+        """Change netvm of a running HVM that uses the emulated network card
+
+        With xen_emul_unplug=ide-disks Linux keeps the card, and without
+        xen_netfront it has to use it, so the traffic goes through the
+        stubdomain's vif.
+        """
+        self.testvm1.virt_mode = "hvm"
+        self.testvm1.kernelopts += (
+            " xen_emul_unplug=ide-disks module_blacklist=xen_netfront"
+        )
+        self.loop.run_until_complete(self.start_vm(self.testvm1))
+        self.assertTrue(self._stubdom_vifs())
+        self._dynamic_netvm_change()
+
     def test_200_fake_ip_simple(self):
         """Test hiding VM real IP
 
