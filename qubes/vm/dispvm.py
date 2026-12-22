@@ -923,7 +923,7 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
     ):
         """
         Forbid changing template of running disposable with ``auto_cleanup``
-        enabled.
+        enabled. Defer the change for other running disposables.
 
         :param str event: Event which was fired.
         :param str name: Property name.
@@ -937,6 +937,9 @@ class DispVM(qubes.vm.qubesvm.QubesVM):
             raise qubes.exc.QubesVMNotHaltedError(
                 self, "Cannot change template while qube is running"
             )
+        qubes.vm.appvm.defer_template_change(
+            self, oldvalue=oldvalue, newvalue=newvalue
+        )
 
     @qubes.events.handler("property-set:template")
     def on_property_set_template(

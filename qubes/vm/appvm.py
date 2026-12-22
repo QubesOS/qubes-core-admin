@@ -58,19 +58,28 @@ def template_changed_update_storage_tree(vm):
         template_changed_update_storage(qube)
 
 
+def defer_template_change(vm, oldvalue=None, newvalue=None):
+    """
+    If qube is running, keep the template in use as ``active_template`` before
+    the template property changes, so handlers of the change already see it.
+    """
+    if oldvalue == newvalue or vm.is_halted():
+        return
+    if vm.property_is_default("active_template"):
+        vm.active_template = oldvalue
+
+
 def template_changed(vm, oldvalue=None, newvalue=None):
     """
-    React to template property change. If qube is running, defer the template
-    change for a later opportunity. If the qube is halted, update the storage
+    React to template property change. If a running qube gets back the template
+    in use, drop the deferral. If the qube is halted, update the storage
     of the qube and its descendants, to follow the hierarchy of the new
     template.
     """
     if oldvalue == newvalue:
         return
     if not vm.is_halted():
-        if vm.property_is_default("active_template"):
-            vm.active_template = oldvalue
-        elif newvalue == vm.active_template:
+        if newvalue == vm.active_template:
             del vm.active_template
         return
     template_changed_update_storage_tree(vm)
@@ -200,6 +209,13 @@ class AppVM(
                 f"({default_template.name}) instead"
             )
         raise qubes.exc.QubesValueError("Cannot unset template")
+
+    @qubes.events.handler("property-pre-set:template")
+    def on_property_pre_set_template(
+        self, event, name, newvalue, oldvalue=None
+    ):
+        """Defer template change of running qube"""  # pylint: disable=unused-argument
+        defer_template_change(self, oldvalue=oldvalue, newvalue=newvalue)
 
     @qubes.events.handler("property-set:template")
     def on_property_set_template(self, event, name, newvalue, oldvalue=None):
