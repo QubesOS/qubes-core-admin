@@ -1353,10 +1353,10 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         dest_adminvm=None,
         scope="global",
         read=True,
+        cancellable=True,
     )
     async def events(self):
         # run until client connection is terminated
-        self.cancellable = True
         wait_for_cancel = asyncio.get_event_loop().create_future()
 
         # cache event filters, to not call an event each time an event arrives
@@ -2663,11 +2663,10 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         dest_adminvm=None,
         scope="global",
         read=True,
+        cancellable=True,
     )
     async def vm_stats(self):
         # run until client connection is terminated
-        self.cancellable = True
-
         # cache event filters, to not call an event each time an event arrives
         stats_filters = self.fire_event_for_permission()
 

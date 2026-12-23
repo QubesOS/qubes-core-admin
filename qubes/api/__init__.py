@@ -49,6 +49,7 @@ def method(
     write: bool = False,
     execute: bool = False,
     endpoints: Generator[str, None, None] | None = None,
+    cancellable: bool = False,
 ):
     """Decorator factory for methods intended to appear in API.
 
@@ -78,6 +79,8 @@ def method(
         policy directories with write capabilities.
     :param bool read: if :py:obj:`True` will add the service to the included \
         policy directories with execute capabilities.
+    :param bool cancellable: if :py:obj:`True`, the call is interrupted when \
+        the client disconnects, even before the method has started.
 
     The expected function method should have one argument (other than usual
     *self*), ``untrusted_payload``, which will contain the payload.
@@ -100,12 +103,15 @@ def method(
             raise ValueError("Invalid value for 'write'")
         if not isinstance(execute, bool):
             raise ValueError("Invalid value for 'execute'")
+        if not isinstance(cancellable, bool):
+            raise ValueError("Invalid value for 'cancellable'")
         if scope not in [None, "local", "global"]:
             raise ValueError("Invalid value for 'scope'")
 
         func.api_wants_arg = wants_arg
         func.api_wants_payload = wants_payload
         func.api_dest_adminvm = dest_adminvm
+        func.api_cancellable = cancellable
 
         # pylint: disable=protected-access
         if endpoints is None:
@@ -308,6 +314,7 @@ class AbstractQubesAPI:
         if handler.api_dest_adminvm is False and self.dest.klass == "AdminVM":
             raise ProtocolError("expected destination to not be AdminVM")
 
+        self.cancellable = handler.api_cancellable
         self._running_handler = asyncio.ensure_future(handler(self, **kwargs))
         return self._running_handler
 
@@ -481,6 +488,11 @@ class QubesDaemonProtocol(asyncio.Protocol):
             assert not (self.event_sent and response)
             if self.transport is None:
                 return
+
+        except asyncio.CancelledError:
+            # the handler was cancelled before it started
+            if self.transport is not None:
+                raise
 
         except (PermissionDenied, ProtocolError) as exc:
             self.app.log.warning(
