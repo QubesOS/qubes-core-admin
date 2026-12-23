@@ -96,10 +96,10 @@ class SystemState:
     def save_mem(self, domid) -> bool:
         self.log.debug("save_mem(domid={!r})".format(domid))
         info = self.xc.domain_getinfo(int(domid), 1)
-        if not info or info[0]["domid"] != domid:
+        if not info or info[0]["domid"] != int(domid):
             self.log.warning("domain was removed before saving memory")
             return False
-        mem_size = info["maxmem_kb"] * 1024
+        mem_size = info[0]["maxmem_kb"] * 1024
         self.log.info("domain {!r} holds {:,})".format(domid, mem_size))
         dom = self.dom_dict[domid]
         dom.reserved = time.monotonic()

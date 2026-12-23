@@ -1297,6 +1297,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
         self.skip_unpause_event = None
         self._start_requested = False
+        self._memory_saved = False
 
         if xml is None:
             # we are creating new VM and attributes came through kwargs
@@ -1949,13 +1950,19 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
             try:
                 if detail == libvirt.VIR_DOMAIN_EVENT_STOPPED_REBOOT:
-                    self._check_and_increment_reboot_counter()
-                    self.log.info(
-                        "Reboot requested, allowed to start: %s",
-                        self._start_requested,
-                    )
+                    if self._start_requested:
+                        self.log.info(
+                            "Reboot requested via API, allowed to start"
+                        )
+                    else:
+                        self._check_and_increment_reboot_counter()
+                        self.log.info(
+                            "Reboot requested by the qube, allowed to start: "
+                            "%s",
+                            self._start_requested,
+                        )
 
-                if self._start_requested:
+                if self._start_requested and not self._memory_saved:
                     await self.save_mem()
                     self.libvirt_domain.destroy()
                 elif detail == libvirt.VIR_DOMAIN_EVENT_STOPPED_REBOOT:
@@ -1964,6 +1971,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 self._id = -1
                 self._stubdom_xid = -1
                 self._stubdom_uuid = ""
+                self._memory_saved = False
 
                 while self.get_power_state() == "Halting":
                     await asyncio.sleep(0.25)
@@ -1988,6 +1996,8 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
         Unsafe to be called multiple times, as it doesn't only check the
         counter, but also increments it, so call it only when necessary.
         """
+        if self._start_requested:
+            return
         if not self.allowed_reboots:
             return
         if (
@@ -2055,14 +2065,17 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 return await self.kill()
 
             self._power_state = "Halting"
+            action = "shutdown"
+            if self._start_requested:
+                action = "reboot"
             # Some libvirt actions have a global lock on a domain, blocking
             # a lot of libvirt operations and even qubesd. When possible to
             # act without it, do so to avoid the whole qubesd hanging.
             if self.app.vmm.is_xen:
-                command = ["xl", "shutdown", "-F", self.name]
+                command = ["xl", action, "-F", self.name]
             else:
                 uri = self.app.vmm.libvirt_conn_uri
-                command = ["virsh", "-c", uri, "shutdown", self.name]
+                command = ["virsh", "-c", uri, action, self.name]
             if wait and timeout is None:
                 timeout = self.shutdown_timeout
             try:
@@ -2089,7 +2102,7 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
                 self.log.error(
                     "Attempted {!s} with subprocess but exited with "
                     "error code: {!s}: {!r}".format(
-                        "shutdown",
+                        action,
                         e.returncode,
                         qubes.utils.sanitize_stderr_for_log(e.output),
                     )
@@ -2126,6 +2139,9 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             raise qubes.exc.QubesVMNotStartedError(self)
 
         self._power_state = "Halting"
+        if self._start_requested:
+            await self.save_mem()
+            self._memory_saved = True
         try:
             async with self.change_libvirt_state(event="STOPPED"):
                 self.libvirt_domain.destroy()
@@ -2138,6 +2154,25 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
             self._power_state = None
             raise
         self.log.info("Complete kill")
+
+    async def restart(self, *, force=False, timeout=None, kill=False):
+        """Restart (reboot) domain."""
+        self.log.info("Begin restarting")
+        self._start_requested = True
+        try:
+            if kill:
+                await self.kill()
+            else:
+                await self.shutdown(wait=True, force=force, timeout=timeout)
+        except qubes.exc.QubesVMNotStartedError:
+            self._start_requested = False
+            self.log.info("Starting domain from restart method")
+            await self.start()
+        except Exception:
+            self._start_requested = False
+            raise
+        else:
+            await self.start()
 
     async def suspend(self):
         """Suspend (pause) domain.

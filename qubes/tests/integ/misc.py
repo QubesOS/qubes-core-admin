@@ -47,18 +47,47 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
         else:
             self.fail(f"didn't receive event '{event}' after {timeout}s")
 
-    def reboot(self, must_start: bool):
-        start_time = self.testvm.start_time
-        start_events = [
+    def reboot_setup(self):
+        # pylint: disable=attribute-defined-outside-init
+        self.start_time = self.testvm.start_time
+        self.shutdown_events = ["domain-shutdown"]
+        self.start_events = [
             "domain-pre-start",
             "domain-pre-spawn",
             "domain-spawn",
             "domain-start",
         ]
-        events = ["domain-shutdown", *start_events]
+        self.events = [*self.shutdown_events, *self.start_events]
         self.fired_events: list[str] = []
-        for event in events:
+        for event in self.events:
             self.testvm.add_handler(event, self._on_event)
+
+    def reboot_from_api(
+        self,
+        must_stop: bool,
+        must_start: bool,
+        restart_kwargs: dict | None = None,
+    ):
+        if restart_kwargs is None:
+            restart_kwargs = {}
+        self.loop.run_until_complete(self.testvm.restart(**restart_kwargs))
+        wants_events = []
+        if must_stop:
+            wants_events.extend(self.shutdown_events)
+        if must_start:
+            wants_events.extend(self.start_events)
+        reject_events = [e for e in self.events if e not in wants_events]
+        for event in wants_events:
+            if event not in self.fired_events:
+                self.fail(f"didn't receive event '{event}'")
+        for event in reject_events:
+            if event in self.fired_events:
+                self.fail(f"shouldn't have received event '{event}'")
+        for event in self.events:
+            self.testvm.remove_handler(event, self._on_event)
+
+    def reboot_from_qube(self, must_start: bool, **kwargs):
+        # pylint: disable=unused-argument
         try:
             self.loop.run_until_complete(
                 self.testvm.run_service_for_stdio(
@@ -72,13 +101,13 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
             event="domain-shutdown", timeout=self.testvm.shutdown_timeout
         )
         if must_start:
-            self._wait_for_event(event=start_events[0], timeout=5)
-            for event in start_events[1:]:
+            self._wait_for_event(event=self.start_events[0], timeout=5)
+            for event in self.start_events[1:]:
                 self._wait_for_event(
                     event=event, timeout=self.testvm.qrexec_timeout
                 )
             new_start_time = self.testvm.start_time
-            self.assertNotEqual(start_time, new_start_time)
+            self.assertNotEqual(self.start_time, new_start_time)
         else:
             for _ in range(10):
                 if "domain-pre-start" in self.fired_events:
@@ -86,8 +115,15 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
                     break
                 self.loop.run_until_complete(asyncio.sleep(1))
             self.assertFalse(self.testvm.is_running())
-        for event in events:
+        for event in self.events:
             self.testvm.remove_handler(event, self._on_event)
+
+    def reboot(self, **kwargs):
+        self.reboot_setup()
+        if getattr(self, "api_reboot", False):
+            self.reboot_from_api(**kwargs)
+        else:
+            self.reboot_from_qube(**kwargs)
 
     def _reboot_prohibit(self):
         self.gen_testvm()
@@ -95,7 +131,12 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
         self.loop.run_until_complete(self.testvm.start())
         self.assertTrue(self.testvm.is_running())
         self.testvm.allowed_reboots = 0
-        self.reboot(must_start=False)
+        # API ignores counter.
+        if getattr(self, "api_reboot", False):
+            must_start = True
+        else:
+            must_start = False
+        self.reboot(must_stop=True, must_start=must_start)
         self.log.info("Done")
 
     def _reboot_once(self):
@@ -104,8 +145,8 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
         self.loop.run_until_complete(self.testvm.start())
         self.assertTrue(self.testvm.is_running())
         self.testvm.allowed_reboots = 1
-        self.reboot(must_start=True)
-        self.reboot(must_start=False)
+        self.reboot(must_stop=True, must_start=True)
+        self.reboot(must_stop=True, must_start=False)
         self.log.info("Done")
 
     def _reboot_infinite(self):
@@ -114,11 +155,54 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
         self.loop.run_until_complete(self.testvm.start())
         self.assertTrue(self.testvm.is_running())
         self.testvm.allowed_reboots = -1
-        self.reboot(must_start=True)
-        self.reboot(must_start=True)
+        self.reboot(must_stop=True, must_start=True)
+        self.reboot(must_stop=True, must_start=True)
+        self.log.info("Done")
+
+    def _reboot_halted(self):
+        self.gen_testvm()
+        self.log.info("Attempt to reboot a halted qube")
+        self.testvm.allowed_reboots = 0
+        self.assertFalse(self.testvm.is_running())
+        self.reboot(must_stop=False, must_start=True)
+        self.log.info("Done")
+
+    def _reboot_kill(self):
+        self.gen_testvm()
+        self.log.info("Attempt to reboot with kill")
+        self.testvm.allowed_reboots = 0
+        self.loop.run_until_complete(self.testvm.start())
+        self.assertTrue(self.testvm.is_running())
+        self.reboot(
+            must_stop=True, must_start=True, restart_kwargs={"kill": True}
+        )
+        self.log.info("Done")
+
+    def _reboot_inuse(self):
+        self.gen_testvm()
+        alt_testvm = self.app.add_new_vm(
+            "AppVM",
+            label="red",
+            name=self.make_vm_name("vm-alt"),
+        )
+        self.loop.run_until_complete(alt_testvm.create_on_disk())
+        self.testvm.provides_network = True
+        alt_testvm.netvm = self.testvm
+        self.log.info("Attempt to reboot but is in use")
+        self.testvm.allowed_reboots = 0
+        self.loop.run_until_complete(self.testvm.start())
+        self.loop.run_until_complete(alt_testvm.start())
+        self.assertTrue(self.testvm.is_running())
+        self.assertTrue(alt_testvm.is_running())
+        with self.assertRaises(qubes.exc.QubesVMInUseError):
+            self.loop.run_until_complete(self.testvm.restart())
+        self.reboot(
+            must_stop=True, must_start=True, restart_kwargs={"force": True}
+        )
         self.log.info("Done")
 
     def gen_testvm(self):
+        # pylint: disable=attribute-defined-outside-init
         self.testvm = self.app.add_new_vm(
             "AppVM",
             label="red",
@@ -126,14 +210,34 @@ class TC_06_AnyOS_Misc(qubes.tests.SystemTestCase):
         )
         self.loop.run_until_complete(self.testvm.create_on_disk())
 
-    def test_015_reboot_prohibit(self):
+    def test_015_reboot_prohibit_from_qube(self):
         self._reboot_prohibit()
 
-    def test_015_reboot_once(self):
+    def test_015_reboot_once_from_qube(self):
         self._reboot_once()
 
-    def test_015_reboot_infinite(self):
+    def test_015_reboot_infinite_from_qube(self):
         self._reboot_infinite()
+
+    def test_016_reboot_prohibit_from_api(self):
+        # pylint: disable=attribute-defined-outside-init
+        self.api_reboot = True
+        self._reboot_prohibit()
+
+    def test_016_reboot_halted_from_api(self):
+        # pylint: disable=attribute-defined-outside-init
+        self.api_reboot = True
+        self._reboot_halted()
+
+    def test_016_reboot_kill_from_api(self):
+        # pylint: disable=attribute-defined-outside-init
+        self.api_reboot = True
+        self._reboot_kill()
+
+    def test_016_reboot_inuse_from_api(self):
+        # pylint: disable=attribute-defined-outside-init
+        self.api_reboot = True
+        self._reboot_inuse()
 
 
 class TC_06_AppVMMixin(object):
