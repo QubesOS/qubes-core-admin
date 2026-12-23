@@ -246,7 +246,10 @@ class AdminExtension(qubes.ext.Extension):
     )
     def on_create_with_tags(self, vm, event, arg, **_kwargs):
         """Check existing feature values before creating a qube."""
-        if event == "admin-permission:admin.vm.CreateDisposable" and arg == "preload":
+        if (
+            event == "admin-permission:admin.vm.CreateDisposable"
+            and arg == "preload"
+        ):
             return
         self._validate_creation_tags(vm.features.get("tag-created-vm-with", ""))
 
