@@ -21,6 +21,7 @@
 
 import logging
 import os
+import re
 import subprocess
 
 import time
@@ -35,6 +36,12 @@ import json
 
 _sudo, _dd, _lvm = "sudo", "dd", "lvm"
 
+# Reserved LV name components from LVM's apply_lvname_restrictions.
+_RESERVED_LV_UNDERSCORE = re.compile(
+    r"_(?=cdata|cmeta|corig|cpool|cvol|imeta|iorig|mimage|mlog|pmspare|"
+    r"rimage|rmeta|tdata|tmeta|vdata|vorigin|wcorig)"
+)
+
 
 class ThinPool(qubes.storage.Pool):
     """LVM Thin based pool implementation
@@ -43,6 +50,9 @@ class ThinPool(qubes.storage.Pool):
     *volume_group*/*thin_pool* arguments. LVM volume naming scheme:
 
         vm-{vm_name}-{volume_name}[-suffix]
+
+    In the VM name, underscores starting reserved LVM components are escaped
+    as plus signs.
 
     Where suffix can be one of:
         "-snap" - snapshot for currently running VM, at VM shutdown will be
@@ -127,7 +137,8 @@ class ThinPool(qubes.storage.Pool):
             volume_config["revisions_to_keep"] = self.revisions_to_keep
         if "vid" not in volume_config.keys():
             if vm and hasattr(vm, "name"):
-                vm_name = vm.name
+                # '+' is valid in LV names but cannot occur in a qube name.
+                vm_name = _RESERVED_LV_UNDERSCORE.sub("+", vm.name)
             else:
                 # for the future if we have volumes not belonging to a vm
                 vm_name = qubes.utils.random_string()
