@@ -22,6 +22,7 @@ import qubes.api
 import qubes.api.internal
 import qubes.exc
 import qubes.ext
+import qubes.vm
 import qubes.vm.adminvm
 from qrexec.policy import utils, parser
 
@@ -223,6 +224,31 @@ class AdminExtension(qubes.ext.Extension):
         if hasattr(self, "policy_cache"):
             self.policy_cache.cleanup()
             del self.policy_cache
+
+    @staticmethod
+    def _validate_creation_tags(value):
+        for tag in value.split():
+            try:
+                qubes.vm.Tags.validate_tag(tag)
+            except qubes.exc.QubesInvalidTagError as exc:
+                raise qubes.exc.QubesValueError(
+                    "tag-created-vm-with must contain only valid tag names"
+                ) from exc
+
+    @qubes.ext.handler("domain-feature-pre-set:tag-created-vm-with")
+    def on_creation_tags_set(self, _vm, _event, value, **_kwargs):
+        """Reject invalid tags when the feature is set."""
+        self._validate_creation_tags(value)
+
+    @qubes.ext.handler(
+        "admin-permission:admin.vm.Create.*",
+        "admin-permission:admin.vm.CreateDisposable",
+    )
+    def on_create_with_tags(self, vm, event, arg, **_kwargs):
+        """Check existing feature values before creating a qube."""
+        if event == "admin-permission:admin.vm.CreateDisposable" and arg == "preload":
+            return
+        self._validate_creation_tags(vm.features.get("tag-created-vm-with", ""))
 
     @qubes.ext.handler("domain-tag-add:created-by-*")
     def on_tag_add(self, vm, event, tag, **kwargs):
