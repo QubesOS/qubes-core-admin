@@ -3555,7 +3555,9 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
             b"internal.vm.volume.ImportBegin", b"test-vm1", b"private", b"123"
         )
         self.assertEventFired(
-            self.emitter, "admin-permission:admin.vm.volume.ImportWithSize"
+            self.emitter,
+            "admin-permission:admin.vm.volume.ImportWithSize",
+            kwargs={"size": 123},
         )
 
     def test_510_vm_volume_import_end_success(self):
