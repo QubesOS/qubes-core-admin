@@ -213,26 +213,25 @@ class QubesInternalAPI(qubes.api.AbstractQubesAPI):
                 "Argument not in {}".format(self.EXC_ARG_NOT_IN_DEST_VOLUMES)
             )
 
+        permission_args = {"dest": self.dest, "arg": self.arg}
         if untrusted_payload:
             original_method = "admin.vm.volume.ImportWithSize"
+            requested_size = self.validate_number(
+                untrusted_payload, name="size of new data"
+            )
+            permission_args["size"] = requested_size
         else:
             original_method = "admin.vm.volume.Import"
+            requested_size = None
+        del untrusted_payload
         self.src.fire_event(
             "admin-permission:" + original_method,
             pre_event=True,
-            dest=self.dest,
-            arg=self.arg,
+            **permission_args,
         )
 
         if not self.dest.is_halted():
             raise qubes.exc.QubesVMNotHaltedError(self.dest)
-
-        requested_size = (
-            self.validate_number(untrusted_payload, name="size of new data")
-            if untrusted_payload
-            else None
-        )
-        del untrusted_payload
 
         path = await self.dest.storage.import_data(self.arg, requested_size)
         self.enforce(" " not in path, reason="Path contains whitespace")
