@@ -1943,6 +1943,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
                 raise qubes.exc.QubesException("qubesd shutdown in progress")
             raise
         if self.arg:
+            self.enforce("+" in self.arg, reason="Argument has no backend")
             select_backend, select_ident = self.arg.split("+", 1)
             device_assignments = [
                 dev
@@ -1998,6 +1999,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
                 raise qubes.exc.QubesException("qubesd shutdown in progress")
             raise
         if self.arg:
+            self.enforce("+" in self.arg, reason="Argument has no backend")
             select_backend, select_ident = self.arg.split("+", 1)
             device_assignments = [
                 dev
@@ -2079,8 +2081,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         with the one from the payload, otherwise the identity is irrelevant
         (e.g. Detach matches only the port).
         """
-        # qrexec already verified that no strange characters are in self.arg
-        _dev = VirtualDevice.from_qarg(self.arg, devclass, self.app.domains)
+        _dev = self.parse_device_arg(devclass)
         if _dev.port_id == "*" or _dev.device_id == "*":
             return _dev
         # load all info, may raise KeyError, either on domain or port_id
@@ -2101,6 +2102,15 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         except KeyError:
             return _dev
 
+    def parse_device_arg(self, devclass) -> VirtualDevice:
+        """Parse the <backend>+<port_id>[+<device_id>] argument."""
+        # qrexec already verified that no strange characters are in self.arg
+        self.enforce("+" in self.arg, reason="Argument has no backend")
+        try:
+            return VirtualDevice.from_qarg(self.arg, devclass, self.app.domains)
+        except KeyError:
+            raise qubes.exc.QubesVMNotFoundError(self.arg.split("+", 1)[0])
+
     # Assign/Unassign action can modify only persistent state of running VM.
     # For this reason, write=True
     @qubes.api.method(
@@ -2118,7 +2128,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     async def vm_device_unassign(self, endpoint):
         devclass = endpoint
         # only the stored assignments matter, the device may be long gone
-        dev = VirtualDevice.from_qarg(self.arg, devclass, self.app.domains)
+        dev = self.parse_device_arg(devclass)
         assignment = DeviceAssignment(dev)
 
         self.fire_event_for_permission(device=dev)
@@ -2222,7 +2232,7 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
                 "Invalid assignment mode"
             )
 
-        dev = VirtualDevice.from_qarg(self.arg, devclass, self.app.domains)
+        dev = self.parse_device_arg(devclass)
 
         self.fire_event_for_permission(device=dev, mode=mode)
 
