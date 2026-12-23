@@ -214,6 +214,10 @@ class TC_02_DstHost(qubes.tests.QubesTestCase):
         with self.assertRaises(ValueError):
             qubes.firewall.DstHost(None)
 
+    def test_022_empty_value(self):
+        with self.assertRaises(ValueError):
+            qubes.firewall.DstHost("")
+
 
 class TC_03_DstPorts(qubes.tests.QubesTestCase):
     def test_000_single_str(self):
