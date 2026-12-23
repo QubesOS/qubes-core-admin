@@ -1874,7 +1874,7 @@ netvm default=True type=vm \n"""
         )
 
     def test_278_events_cancel_before_start(self):
-        """admin.Events cancelled before its handler started still ends"""
+        """admin.Events cancelled before its handler started never runs"""
         send_event = unittest.mock.Mock(spec=[])
         mgmt_obj = qubes.api.admin.QubesAdminAPI(
             self.app,
@@ -1887,12 +1887,9 @@ netvm default=True type=vm \n"""
         task = mgmt_obj.execute(untrusted_payload=b"")
         mgmt_obj.cancel()
         self.loop.run_until_complete(asyncio.wait([task], timeout=1))
-        self.assertTrue(task.done(), "handler was not cancelled")
+        self.assertTrue(task.cancelled(), "handler was not cancelled")
         self.vm.fire_event("test-event", arg1="abc")
-        self.assertEqual(
-            send_event.mock_calls,
-            [unittest.mock.call(self.app, "connection-established")],
-        )
+        self.assertEqual(send_event.mock_calls, [])
 
     def test_280_feature_list(self):
         self.vm.features["test-feature"] = "some-value"
