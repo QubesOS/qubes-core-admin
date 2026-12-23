@@ -2165,6 +2165,36 @@ netvm default=True type=vm \n"""
         self.assertNotIn("test-feature", self.vm.features)
         self.assertFalse(self.app.save.called)
 
+    def test_326_feature_set_invalid_creation_tags(self):
+        with self.assertRaisesRegex(
+            qubes.exc.QubesValueError, "tag-created-vm-with"
+        ):
+            self.call_mgmt_func(
+                b"admin.vm.feature.Set",
+                b"test-vm1",
+                b"tag-created-vm-with",
+                b"valid-tag a=b",
+            )
+        self.assertNotIn("tag-created-vm-with", self.vm.features)
+        self.app.save.assert_not_called()
+
+    def test_327_vm_create_with_invalid_legacy_tags(self):
+        dom0 = self.app.domains[0]
+        dict.__setitem__(dom0.features, "tag-created-vm-with", "valid-tag a=b")
+        with unittest.mock.patch.object(
+            dom0, "fire_event", wraps=type(dom0).fire_event.__get__(dom0)
+        ), self.assertRaisesRegex(
+            qubes.exc.QubesValueError, "tag-created-vm-with"
+        ):
+            self.call_mgmt_func(
+                b"admin.vm.Create.AppVM",
+                b"dom0",
+                b"",
+                b"name=test-vm2 label=red",
+            )
+        self.assertNotIn("test-vm2", self.app.domains)
+        self.app.save.assert_not_called()
+
     async def dummy_coro(self, *args, **kwargs):
         pass
 
