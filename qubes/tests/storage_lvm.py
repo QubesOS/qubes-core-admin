@@ -1677,18 +1677,6 @@ class TC_04_FakeLvm(qubes.tests.QubesTestCase):
     VID = "vg/vm-test-private"
     IMPORT = VID + "-import"
 
-    def test_init_volume_names(self):
-        pool = ThinPool(name="test", volume_group="vg", thin_pool="pool")
-        vm = types.SimpleNamespace(name="test_vm_cmeta_tdata2")
-        config = {"name": "private", "size": 1024}
-        self.assertEqual(
-            pool.init_volume(vm, config.copy()).vid,
-            "vg/vm-test_vm+cmeta+tdata2-private",
-        )
-        self.assertEqual(
-            pool.init_volume(vm, dict(config, vid=self.VID)).vid, self.VID
-        )
-
     def setUp(self):
         super().setUp()
         self.lvs = {"vg/pool"}
@@ -1732,6 +1720,29 @@ class TC_04_FakeLvm(qubes.tests.QubesTestCase):
         )
         self.loop.run_until_complete(volume.create())
         return volume
+
+    def test_init_volume_escapes_reserved_components(self):
+        pool = ThinPool(name="test", volume_group="vg", thin_pool="pool")
+        vm = types.SimpleNamespace(name="test_vm_cmeta_tdata2")
+        volume = pool.init_volume(vm, {"name": "private", "size": 1024})
+
+        self.assertEqual(volume.vid, "vg/vm-test_vm+cmeta+tdata2-private")
+
+    def test_init_volume_keeps_ordinary_underscore(self):
+        pool = ThinPool(name="test", volume_group="vg", thin_pool="pool")
+        vm = types.SimpleNamespace(name="test_vm")
+        volume = pool.init_volume(vm, {"name": "private", "size": 1024})
+
+        self.assertEqual(volume.vid, "vg/vm-test_vm-private")
+
+    def test_init_volume_reuses_existing_vid(self):
+        existing = self._volume()
+        pool = ThinPool(name="test", volume_group="vg", thin_pool="pool")
+        vm = types.SimpleNamespace(name="renamed_cmeta")
+        restored = pool.init_volume(vm, existing.config)
+
+        self.assertEqual(restored.vid, self.VID)
+        self.loop.run_until_complete(restored.verify())
 
     async def _fake_lvm(self, cmd, log=None):
         # pylint: disable=unused-argument
