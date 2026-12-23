@@ -29,6 +29,7 @@ import json
 import os
 import subprocess
 import tempfile
+import types
 import unittest
 import unittest.mock
 
@@ -1675,6 +1676,18 @@ class TC_04_FakeLvm(qubes.tests.QubesTestCase):
 
     VID = "vg/vm-test-private"
     IMPORT = VID + "-import"
+
+    def test_init_volume_names(self):
+        pool = ThinPool(name="test", volume_group="vg", thin_pool="pool")
+        vm = types.SimpleNamespace(name="test_vm_cmeta_tdata2")
+        config = {"name": "private", "size": 1024}
+        self.assertEqual(
+            pool.init_volume(vm, config.copy()).vid,
+            "vg/vm-test_vm+cmeta+tdata2-private",
+        )
+        self.assertEqual(
+            pool.init_volume(vm, dict(config, vid=self.VID)).vid, self.VID
+        )
 
     def setUp(self):
         super().setUp()
