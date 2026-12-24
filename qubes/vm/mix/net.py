@@ -367,9 +367,10 @@ class NetVMMixin(qubes.events.Emitter):
         if deferred_from in self.app.domains:
             oldvalue = self.app.domains[deferred_from]
         if self.netvm and not self.netvm.is_running():
-            # Too early to create routing table. Happens when shutting down
-            # netvm and not starting it before attempting to use the client.
-            # This function will be called again by domain-start of the netvm.
+            # Too early to attach to the new netvm. Detach from the old one and
+            # keep the attach pending, with no old netvm, until it starts.
+            self.detach_network()
+            self.features["deferred-netvm-original"] = ""
             return
         self.fire_event(
             "property-pre-set:netvm",
