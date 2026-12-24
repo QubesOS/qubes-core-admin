@@ -367,9 +367,10 @@ class NetVMMixin(qubes.events.Emitter):
         if deferred_from in self.app.domains:
             oldvalue = self.app.domains[deferred_from]
         if self.netvm and not self.netvm.is_running():
-            # Too early to create routing table. Happens when shutting down
-            # netvm and not starting it before attempting to use the client.
-            # This function will be called again by domain-start of the netvm.
+            # Too early to attach to the new netvm. Detach from the old one and
+            # keep the attach pending, with no old netvm, until it starts.
+            self.detach_network()
+            self.features["deferred-netvm-original"] = ""
             return
         self.fire_event(
             "property-pre-set:netvm",
@@ -386,6 +387,9 @@ class NetVMMixin(qubes.events.Emitter):
                 oldvalue=oldvalue,
             )
         del self.features["deferred-netvm-original"]
+        if not self.is_qrexec_running():
+            # Only the uplink wait below needs qrexec.
+            return
         # Guarantee that uplink has been concluded (established or absent).
         await asyncio.wait_for(
             self.run_service_for_stdio(
@@ -400,8 +404,6 @@ class NetVMMixin(qubes.events.Emitter):
     ):  # pylint: disable=unused-argument
         """Check for deferred netvm changes in case qube was paused while
         changes happened."""
-        if not self.is_fully_usable():
-            return
         await self.apply_deferred_netvm()
 
     @qubes.events.handler("domain-pre-shutdown")
