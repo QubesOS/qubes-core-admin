@@ -386,6 +386,9 @@ class NetVMMixin(qubes.events.Emitter):
                 oldvalue=oldvalue,
             )
         del self.features["deferred-netvm-original"]
+        if not self.is_qrexec_running():
+            # Only the uplink wait below needs qrexec.
+            return
         # Guarantee that uplink has been concluded (established or absent).
         await asyncio.wait_for(
             self.run_service_for_stdio(
@@ -400,8 +403,6 @@ class NetVMMixin(qubes.events.Emitter):
     ):  # pylint: disable=unused-argument
         """Check for deferred netvm changes in case qube was paused while
         changes happened."""
-        if not self.is_fully_usable():
-            return
         await self.apply_deferred_netvm()
 
     @qubes.events.handler("domain-pre-shutdown")
