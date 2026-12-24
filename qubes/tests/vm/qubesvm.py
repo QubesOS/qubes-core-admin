@@ -785,8 +785,8 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         </device>""",
                 }
             )
-            self.app.vmm.libvirt_mock = unittest.mock.Mock(
-                **{"nodeDeviceLookupByName.return_value": hostdev_details}
+            self.app.vmm.libvirt_mock.nodeDeviceLookupByName.return_value = (
+                hostdev_details
             )
         vm = self.get_vm()
         assignment = qubes.device_protocol.DeviceAssignment(
@@ -1796,8 +1796,8 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 </device>""",
             }
         )
-        self.app.vmm.libvirt_mock = unittest.mock.Mock(
-            **{"nodeDeviceLookupByName.return_value": hostdev_details}
+        self.app.vmm.libvirt_mock.nodeDeviceLookupByName.return_value = (
+            hostdev_details
         )
         dom0 = self.get_vm(name="dom0", qid=0)
         vm = self.get_vm(uuid=my_uuid)
@@ -1912,8 +1912,8 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
         </device>""",
             }
         )
-        self.app.vmm.libvirt_mock = unittest.mock.Mock(
-            **{"nodeDeviceLookupByName.return_value": hostdev_details}
+        self.app.vmm.libvirt_mock.nodeDeviceLookupByName.return_value = (
+            hostdev_details
         )
         dom0 = self.get_vm(name="dom0", qid=0)
         dom0.features["suspend-s0ix"] = True
@@ -1965,8 +1965,8 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
 </device>""",
             }
         )
-        self.app.vmm.libvirt_mock = unittest.mock.Mock(
-            **{"nodeDeviceLookupByName.return_value": hostdev_details}
+        self.app.vmm.libvirt_mock.nodeDeviceLookupByName.return_value = (
+            hostdev_details
         )
         self.get_vm(name="dom0", qid=0)
         vm = self.get_vm(uuid="7db78950-c467-4863-94d1-af59806384ea")

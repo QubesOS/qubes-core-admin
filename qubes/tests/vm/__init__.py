@@ -31,7 +31,10 @@ class TestVMM(object):
         self.offline_mode = offline_mode
         self.xs = unittest.mock.Mock()
         self.is_xen = unittest.mock.Mock(return_value=True)
-        self.libvirt_mock = unittest.mock.Mock()
+        # Only the calls set up by tests: any other must fail, not return a Mock
+        self.libvirt_mock = unittest.mock.Mock(
+            spec_set=["lookupByUUID", "nodeDeviceLookupByName"]
+        )
 
     @property
     def libvirt_conn(self):
