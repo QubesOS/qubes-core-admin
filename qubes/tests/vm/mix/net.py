@@ -163,12 +163,17 @@ class TC_00_NetVMMixin(
         self.setup_netvms(vm)
         with (
             patch("qubes.vm.qubesvm.QubesVM.is_running", lambda x: True),
-            patch("qubes.vm.qubesvm.QubesVM.is_paused", lambda x: True),
+            patch("qubes.vm.qubesvm.QubesVM.is_paused") as mock_is_paused,
             patch("qubes.vm.mix.net.NetVMMixin.attach_network") as mock_attach,
             patch("qubes.vm.mix.net.NetVMMixin.detach_network") as mock_detach,
             patch("qubes.vm.qubesvm.QubesVM.update_qdb_netvm_entries"),
-            patch("qubes.vm.qubesvm.QubesVM.run_service_for_stdio"),
+            patch("qubes.vm.qubesvm.QubesVM.is_qrexec_running") as mock_qrexec,
+            patch(
+                "qubes.vm.qubesvm.QubesVM.run_service_for_stdio"
+            ) as mock_run_service,
         ):
+            mock_is_paused.return_value = True
+            mock_qrexec.return_value = True
 
             with self.subTest("try to apply deferred netvm when not set"):
                 with patch(
