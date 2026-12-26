@@ -2368,6 +2368,14 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
                 rules.append(rule)
         except UnicodeDecodeError:
             raise qubes.exc.ProtocolError("Rules contains non-ASCII characters")
+        except qubes.exc.QubesValueError:
+            raise
+        except (ValueError, OverflowError, OSError) as e:
+            # may contain a part of the rule; clients use it as a format string
+            reason = "".join(
+                c if c.isprintable() and c != "%" else "_" for c in str(e)
+            )
+            raise qubes.exc.QubesValueError(f"Invalid firewall rule: {reason}")
 
         self.fire_event_for_permission(rules=rules)
 
