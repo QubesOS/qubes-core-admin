@@ -1644,6 +1644,16 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
         del self.appvm.allowed_reboots
         self.assertEqual(self.appvm.allowed_reboots, -1)
 
+    def test_307_event_default_allowed_reboots_name(self):
+        names = []
+        self.appvm.add_handler(
+            "property-reset:allowed_reboots",
+            lambda vm, event, name, **kwargs: names.append(name),
+        )
+        self.app.default_allowed_reboots = 2
+        del self.app.default_allowed_reboots
+        self.assertEqual(names, ["allowed_reboots", "allowed_reboots"])
+
     @qubes.tests.skipUnlessGit
     def test_900_example_xml_in_doc(self):
         path = os.path.join(qubes.tests.in_git, "doc/example.xml")
