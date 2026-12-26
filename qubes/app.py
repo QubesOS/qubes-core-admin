@@ -2062,7 +2062,7 @@ class Qubes(qubes.PropertyHolder):
             ):
                 vm.fire_event(
                     "property-reset:allowed_reboots",
-                    name="netvm",
+                    name="allowed_reboots",
                     oldvalue=oldvalue,
                 )
 
