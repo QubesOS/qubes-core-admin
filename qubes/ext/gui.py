@@ -129,10 +129,16 @@ class GUI(qubes.ext.Extension):
             guivm = "guivm-" + newvalue.name
             subject.tags.add(guivm)
 
-    @qubes.ext.handler("property-set:default_guivm", system=True)
+    @qubes.ext.handler(
+        "property-set:default_guivm",
+        "property-reset:default_guivm",
+        system=True,
+    )
     def on_property_set_default_guivm(
-        self, app, event, name, newvalue, oldvalue=None
+        self, app, event, name, newvalue=None, oldvalue=None
     ):
+        if event == "property-reset:default_guivm":
+            newvalue = app.default_guivm
         for vm in app.domains:
             if hasattr(vm, "guivm") and vm.property_is_default("guivm"):
                 vm.fire_event(

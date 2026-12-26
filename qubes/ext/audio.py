@@ -144,10 +144,16 @@ class AUDIO(qubes.ext.Extension):
     def on_domain_qdb_create(self, vm, event):
         self.set_qubesdb_audiovm(vm)
 
-    @qubes.ext.handler("property-set:default_audiovm", system=True)
+    @qubes.ext.handler(
+        "property-set:default_audiovm",
+        "property-reset:default_audiovm",
+        system=True,
+    )
     def on_property_set_default_audiovm(
-        self, app, event, name, newvalue, oldvalue=None
+        self, app, event, name, newvalue=None, oldvalue=None
     ):
+        if event == "property-reset:default_audiovm":
+            newvalue = app.default_audiovm
         for vm in app.domains:
             if hasattr(vm, "audiovm") and vm.property_is_default("audiovm"):
                 vm.fire_event(

@@ -150,3 +150,24 @@ class TC_60_Audio(qubes.tests.QubesTestCase):
         self.client.untrusted_qdb = qdb
         self.ext.on_domain_qdb_create(self.client, "domain-qdb-create")
         qdb.write.assert_called_once_with("/qubes-audio-domain-xid", "42")
+
+    def test_040_default_audiovm_reset(self):
+        dom0 = mock.MagicMock()
+        app = mock.MagicMock()
+        app.default_audiovm = dom0
+        app.domains = [self.client, self.client_alt]
+        self.client.property_is_default.return_value = True
+        self.client_alt.property_is_default.return_value = False
+        self.ext.on_property_set_default_audiovm(
+            app,
+            "property-reset:default_audiovm",
+            name="default_audiovm",
+            oldvalue=self.audiovm,
+        )
+        self.client.fire_event.assert_called_once_with(
+            "property-set:audiovm",
+            name="audiovm",
+            newvalue=dom0,
+            oldvalue=self.audiovm,
+        )
+        self.client_alt.fire_event.assert_not_called()

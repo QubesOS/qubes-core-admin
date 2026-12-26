@@ -151,6 +151,37 @@ class TC_71_GUIVM(qubes.tests.QubesTestCase):
         with self.assertRaises(qubes.exc.QubesValueError):
             self._set_default(gui_b)
 
+    def test_120_default_guivm_set_reset(self):
+        dom0, sys_gui = self._vm("dom0"), self._vm("sys-gui")
+        follower = self._vm("work", guivm=sys_gui, default=True)
+        explicit = self._vm("personal", guivm=sys_gui)
+        app = mock.MagicMock()
+        app.domains = [follower, explicit]
+
+        app.default_guivm = sys_gui
+        self.ext.on_property_set_default_guivm(
+            app,
+            "property-set:default_guivm",
+            name="default_guivm",
+            newvalue=sys_gui,
+        )
+        follower.fire_event.assert_called_once_with(
+            "property-set:guivm", name="guivm", newvalue=sys_gui, oldvalue=None
+        )
+
+        follower.fire_event.reset_mock()
+        app.default_guivm = dom0
+        self.ext.on_property_set_default_guivm(
+            app,
+            "property-reset:default_guivm",
+            name="default_guivm",
+            oldvalue=sys_gui,
+        )
+        follower.fire_event.assert_called_once_with(
+            "property-set:guivm", name="guivm", newvalue=dom0, oldvalue=sys_gui
+        )
+        explicit.fire_event.assert_not_called()
+
     def _load(self, vm):
         self.ext.on_domain_load_guivm_loop_check(vm, "domain-load")
 
