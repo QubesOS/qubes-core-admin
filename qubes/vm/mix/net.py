@@ -637,6 +637,8 @@ class NetVMMixin(qubes.events.Emitter):
             oldvalue.reload_connected_ips()
 
         if newvalue is None:
+            if self.is_running():
+                self.update_qdb_netvm_entries()
             return
 
         if newvalue.is_running():

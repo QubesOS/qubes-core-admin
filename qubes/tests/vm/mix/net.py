@@ -128,13 +128,16 @@ class TC_00_NetVMMixin(
             patch("qubes.vm.qubesvm.QubesVM.is_running", lambda x: True),
             patch("qubes.vm.mix.net.NetVMMixin.attach_network") as mock_attach,
             patch("qubes.vm.mix.net.NetVMMixin.detach_network") as mock_detach,
-            patch("qubes.vm.qubesvm.QubesVM.update_qdb_netvm_entries"),
+            patch(
+                "qubes.vm.qubesvm.QubesVM.update_qdb_netvm_entries"
+            ) as mock_update_qdb,
         ):
 
             with self.subTest("setting netvm to none"):
                 vm.netvm = None
                 mock_detach.assert_called_once()
                 mock_attach.assert_not_called()
+                mock_update_qdb.assert_called_once_with()
                 mock_detach.reset_mock()
 
             with self.subTest("connecting netvm again"):
