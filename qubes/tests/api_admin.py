@@ -4084,6 +4084,25 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         self.assertTrue(self.vm.firewall.save.called)
         self.assertFalse(self.app.save.called)
 
+    def test_589_firewall_set_invalid_rule(self):
+        self.vm.firewall.save = unittest.mock.Mock()
+        for rule, message in (
+            (b"action=accept dstports=99999", "Ports out of range"),
+            (b"action=accept dst4=192.0.2.0/33", "netmask for IPv4"),
+            (b"action=accept foo=bar", "Unknown firewall option"),
+            (b"action=accept dst4=a%b\x07c/24", "Invalid IP address: a_b_c$"),
+            (b"action=accept expire=" + b"9" * 20, "timestamp out of range"),
+            (b"action=accept expire=" + b"9" * 17, ""),
+            (b"action", "not enough values"),
+        ):
+            with self.subTest(rule), self.assertRaisesRegex(
+                qubes.exc.QubesValueError, f"Invalid firewall rule: {message}"
+            ):
+                self.call_mgmt_func(
+                    b"admin.vm.firewall.Set", b"test-vm1", b"", rule
+                )
+        self.vm.firewall.save.assert_not_called()
+
     def test_590_firewall_reload(self):
         self.vm.firewall.save = unittest.mock.Mock()
         self.app.domains["test-vm1"].fire_event = self.emitter.fire_event
