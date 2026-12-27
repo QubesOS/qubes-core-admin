@@ -547,6 +547,10 @@ class DVMTemplateMixin(qubes.events.Emitter):
             event_log += " with a delay of %s second(s)" % f"{delay:.1f}"
         self.log.info(event_log)
 
+        if "backup-restore-in-progress" in self.tags:
+            self.log.info("Not preloading while restore is in progress")
+            return
+
         supported, missing_services = self.supports_preload()
         if not supported:
             raise qubes.exc.QubesValueError(
@@ -716,6 +720,9 @@ class DVMTemplateMixin(qubes.events.Emitter):
 
         :rtype: bool
         """
+        assert isinstance(self, qubes.vm.BaseVM)
+        if "backup-restore-in-progress" in self.tags:
+            return False
         preload_dispvm_max = self.get_feat_preload_max()
         preload_dispvm = self.get_feat_preload()
         if len(preload_dispvm) < preload_dispvm_max:
