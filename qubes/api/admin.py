@@ -517,12 +517,15 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     @qubes.api.method(
         "admin.vm.volume.ListSnapshots",
         wants_arg=True,
-        wants_payload=False,
+        wants_payload=None,
         dest_adminvm=None,
         scope="local",
         read=True,
     )
-    async def vm_volume_listsnapshots(self):
+    async def vm_volume_listsnapshots(self, untrusted_payload):
+        if untrusted_payload not in (b"", b"timestamps"):
+            raise qubes.exc.ProtocolError("unexpected payload")
+
         self.enforce_arg(
             wants=self.dest.volumes.keys(),
             short_reason=self.EXC_ARG_NOT_IN_DEST_VOLUMES,
@@ -533,6 +536,11 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         revisions = sorted(id_to_timestamp, key=id_to_timestamp.__getitem__)
         revisions = self.fire_event_for_filter(revisions)
 
+        if untrusted_payload:
+            return "".join(
+                f"{revision}={id_to_timestamp[revision]}\n"
+                for revision in revisions
+            )
         return "".join("{}\n".format(revision) for revision in revisions)
 
     @qubes.api.method(
