@@ -20,6 +20,11 @@
 
 from unittest import mock
 
+import pathlib
+
+import qrexec.exc
+import qrexec.policy.parser
+
 import qubes.ext.admin
 import qubes.tests
 
@@ -83,4 +88,62 @@ class TC_50_Admin(qubes.tests.QubesTestCase):
         # Other tags are not protected
         self.ext.on_tag_set_or_remove(
             "test-vm1", "admin-permission:admin.vm.tag.Set", "work"
+        )
+
+    def test_002_restore_policy_denies_qemu_extra_args(self):
+        # prefer location in git checkout
+        policy_path = (
+            pathlib.Path(__file__).parents[2]
+            / "qubes-rpc-policy"
+            / "85-admin-backup-restore.policy"
+        )
+        if not policy_path.exists():
+            # but if not there, look for package installed one
+            policy_path = pathlib.Path(
+                "/etc/qubes/policy.d/85-admin-backup-restore.policy"
+            )
+        policy = qrexec.policy.parser.StringPolicy(
+            policy=policy_path.read_text(encoding="utf-8")
+        )
+        system_info = {
+            "domains": {
+                "dom0": {
+                    "tags": [],
+                    "type": "AdminVM",
+                    "default_dispvm": None,
+                    "template_for_dispvms": False,
+                    "guivm": None,
+                },
+                "test-mgmt": {
+                    "tags": ["backup-restore-mgmt"],
+                    "type": "DispVM",
+                    "default_dispvm": None,
+                    "template_for_dispvms": False,
+                    "guivm": "dom0",
+                },
+                "test-restored": {
+                    "tags": ["backup-restore-in-progress"],
+                    "type": "StandaloneVM",
+                    "default_dispvm": None,
+                    "template_for_dispvms": False,
+                    "guivm": "dom0",
+                },
+            }
+        }
+
+        def evaluate(feature):
+            return policy.evaluate(
+                qrexec.policy.parser.Request(
+                    "admin.vm.feature.Set",
+                    "+" + feature,
+                    "test-mgmt",
+                    "test-restored",
+                    system_info=system_info,
+                )
+            )
+
+        with self.assertRaises(qrexec.exc.AccessDenied):
+            evaluate("qemu-extra-args")
+        self.assertIsInstance(
+            evaluate("gui"), qrexec.policy.parser.AllowResolution
         )
