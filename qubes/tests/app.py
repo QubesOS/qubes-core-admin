@@ -1809,6 +1809,11 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
 
         with (
             mock.patch.object(
+                libvirt_err,
+                "get_error_code",
+                return_value=libvirt.VIR_ERR_NO_DOMAIN + 1,
+            ),
+            mock.patch.object(
                 self.template, "on_libvirt_domain_stopped"
             ) as mock_template_cb,
             mock.patch.object(
