@@ -25,6 +25,23 @@ import asyncio
 import qubes.config
 import qubes.ext
 import qubes.exc
+import qubes.vm.adminvm
+
+PROTECTED_FEATURES = (
+    "gui-allow-fullscreen",
+    "gui-override-redirect-protection",
+    "gui-override-redirect",
+    "gui-secure-copy-sequence",
+    "gui-secure-paste-sequence",
+    "gui-allow-utf8-titles",
+    "gui-max-clipboard-size",
+    "gui-max-clipboard-image-size",
+    "gui-events-max-delay",
+    "gui-windows-count-limit",
+    "gui-startup-timeout",
+    "gui-trayicon-mode",
+    "gui-window-background-color",
+)
 
 
 class GUI(qubes.ext.Extension):
@@ -231,6 +248,37 @@ class GUI(qubes.ext.Extension):
         if vm.features.get("input-dom0-proxy", None):
             await asyncio.create_subprocess_exec(
                 "/usr/bin/qubes-input-trigger", "--all", "--dom0"
+            )
+
+    @qubes.ext.handler(
+        "admin-permission:admin.vm.property.Set",
+        "admin-permission:admin.vm.property.Reset",
+    )
+    def on_property_set_or_reset(self, vm, event, arg, **kwargs):
+        """Forbid changing guivm except by AdminVM"""
+        # pylint: disable=unused-argument
+        if arg == "guivm" and not isinstance(vm, qubes.vm.adminvm.AdminVM):
+            raise qubes.exc.PermissionDenied(
+                "changing this property is prohibited by {}.{}".format(
+                    __name__, type(self).__name__
+                )
+            )
+
+    @qubes.ext.handler(
+        "admin-permission:admin.vm.feature.Set",
+        "admin-permission:admin.vm.feature.Remove",
+    )
+    def on_feature_set_or_remove(self, vm, event, arg, dest=None, **kwargs):
+        """Forbid changing GUI daemon overrides except by AdminVM or GuiVM"""
+        # pylint: disable=unused-argument
+        if arg in PROTECTED_FEATURES and not (
+            isinstance(vm, qubes.vm.adminvm.AdminVM)
+            or getattr(dest, "guivm", None) is vm
+        ):
+            raise qubes.exc.PermissionDenied(
+                "changing this feature is prohibited by {}.{}".format(
+                    __name__, type(self).__name__
+                )
             )
 
     @qubes.ext.handler("domain-pre-shutdown")
