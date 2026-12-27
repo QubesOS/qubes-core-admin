@@ -405,6 +405,156 @@ class TC_00_NetVMMixin(
                 mock_vmm.is_xen = True
                 self.loop.run_until_complete(vm.netvm.shutdown())
 
+    def test_190_net_fake_features(self):
+        def assert_rejected(vm, cases):
+            for feature, value in cases:
+                oldvalue = vm.features[feature]
+                with self.subTest(feature=feature, value=value):
+                    with self.assertRaises(qubes.exc.QubesValueError):
+                        vm.features[feature] = value
+                    self.assertEqual(vm.features[feature], oldvalue)
+
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        vm.netvm = self.netvm1
+        default_ip = vm.visible_ip
+        self.assertNotEqual(default_ip, ipaddress.IPv4Address("192.168.1.128"))
+
+        vm.features["net.fake-ip"] = "192.168.1.128"
+        vm.features["net.fake-gateway"] = "192.168.1.1"
+        vm.features["net.fake-netmask"] = "255.255.255.0"
+        self.assertEqual(vm.visible_ip, "192.168.1.128")
+        self.assertEqual(vm.visible_gateway, "192.168.1.1")
+        self.assertEqual(vm.visible_netmask, "255.255.255.0")
+        assert_rejected(
+            vm,
+            (
+                ("net.fake-ip", "10.137.0.22}accept;#"),
+                ("net.fake-ip", "not-an-ip"),
+                ("net.fake-ip", " 192.168.1.128"),
+                ("net.fake-ip", "192.168.1.128 "),
+                ("net.fake-ip", "::1"),
+                ("net.fake-gateway", "10.137.0.1}accept;#"),
+                ("net.fake-gateway", "not-an-ip"),
+                ("net.fake-gateway", " 192.168.1.1"),
+                ("net.fake-gateway", "192.168.1.1 "),
+                ("net.fake-gateway", "::1"),
+                ("net.fake-netmask", "255.255.0.0}accept;#"),
+                ("net.fake-netmask", "25"),
+                ("net.fake-netmask", "\u00b2"),
+                ("net.fake-netmask", "\u0662\u0664"),
+            ),
+        )
+
+        vm.features["net.fake-ip"] = ""
+        vm.features["net.fake-gateway"] = False
+        vm.features["net.fake-netmask"] = "24"
+        self.assertEqual(vm.visible_ip, default_ip)
+        self.assertEqual(vm.visible_gateway, self.netvm1.gateway)
+        self.assertEqual(vm.visible_netmask, "24")
+        del vm.features["net.fake-netmask"]
+        self.assertEqual(vm.visible_netmask, self.netvm1.netmask)
+
+        vm.features["net.fake-ip"] = "192.168.1.128"
+        del vm.features["net.fake-ip"]
+        self.assertEqual(vm.visible_ip, default_ip)
+
+        vm.netvm = None
+        for feature, value in (
+            ("net.fake-ip", "192.168.1.128"),
+            ("ipv6", True),
+        ):
+            vm.features[feature] = value
+            vm.features[feature] = False
+            del vm.features[feature]
+        self.assertEqual(vm.visible_ip, vm.ip)
+        self.assertIsNone(vm.visible_ip6)
+
+    def test_191_net_fake_ip_reloads_connected_ips(self):
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        vm.netvm = self.netvm1
+        events = []
+        for domain in (vm, self.netvm1):
+            for event in (
+                "property-reset:visible_ip",
+                "property-reset:visible_gateway",
+                "property-reset:visible_ip6",
+                "property-reset:visible_gateway6",
+            ):
+                domain.add_handler(
+                    event, lambda _vm, ev, **_kw: events.append(ev)
+                )
+        vm.features["net.fake-ip"] = "192.168.1.128"
+        self.netvm1.features["ipv6"] = True
+        self.assertIsNotNone(vm.visible_ip6)
+
+        with patch.object(self.netvm1, "reload_connected_ips") as mock_reload:
+
+            def check_rel(action, calls):
+                mock_reload.reset_mock()
+                events.clear()
+                action()
+                self.assertEqual(mock_reload.call_count, calls)
+                return list(events)
+
+            with patch.object(self.netvm1, "is_running", return_value=False):
+                vm.features["net.fake-ip"] = "192.168.1.129"
+                self.netvm1.features["ipv6"] = False
+            mock_reload.assert_not_called()
+
+            with patch.object(self.netvm1, "is_running", return_value=True):
+                check_rel(lambda: self.netvm1.features.update(ipv6=True), 1)
+                check_rel(
+                    lambda: vm.features.update(
+                        {"net.fake-ip": "192.168.1.130"}
+                    ),
+                    1,
+                )
+                check_rel(
+                    lambda: vm.features.update(
+                        {"net.fake-ip": "192.168.1.130"}
+                    ),
+                    0,
+                )
+                check_rel(lambda: vm.features.update(ipv6=True), 1)
+                self.assertEqual(vm.visible_ip, "192.168.1.130")
+                self.assertEqual(
+                    check_rel(
+                        lambda: vm.features.__delitem__("net.fake-ip"), 1
+                    ),
+                    ["property-reset:visible_ip"],
+                )
+                self.assertEqual(
+                    check_rel(lambda: vm.features.__delitem__("ipv6"), 1),
+                    ["property-reset:visible_ip6"],
+                )
+                self.assertEqual(
+                    check_rel(
+                        lambda: self.netvm1.features.__delitem__("ipv6"), 1
+                    ),
+                    [
+                        "property-reset:visible_ip6",
+                        "property-reset:visible_gateway6",
+                    ],
+                )
+
+                vm.netvm = None
+                self.nonetvm.netvm = None
+                for provides_network, expect in ((False, 0), (True, 1)):
+                    self.netvm1.provides_network = provides_network
+                    mock_reload.reset_mock()
+                    self.netvm1.features["ipv6"] = True
+                    self.assertEqual(mock_reload.call_count, expect)
+                    self.netvm1.features["ipv6"] = False
+
+                mock_reload.reset_mock()
+                vm.features["net.fake-ip"] = "192.168.1.128"
+                del vm.features["net.fake-ip"]
+                vm.features["ipv6"] = True
+                del vm.features["ipv6"]
+                mock_reload.assert_not_called()
+
     def test_200_vmid_to_ipv4(self):
         testcases = (
             (1, "0.1"),
