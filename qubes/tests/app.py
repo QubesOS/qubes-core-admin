@@ -1644,6 +1644,197 @@ class TC_90_Qubes(qubes.tests.QubesTestCase):
         del self.appvm.allowed_reboots
         self.assertEqual(self.appvm.allowed_reboots, -1)
 
+    def test_310_register_event_handlers_refreshes_is_running_on_reconnect(
+        self,
+    ):
+        """After a libvirt reconnect, stale domain handles and cached
+        _is_running must be cleared so a VM that stopped during the restart is
+        reconciled via on_libvirt_domain_stopped(), without clobbering
+        still-running or starting VMs."""
+        import libvirt
+
+        old_offline = self.app.vmm._offline_mode
+        old_libvirt_conn = self.app.vmm._libvirt_conn
+        old_cb_id = self.app._domain_event_callback_id
+        self.addCleanup(setattr, self.app.vmm, "_offline_mode", old_offline)
+        self.addCleanup(
+            setattr, self.app.vmm, "_libvirt_conn", old_libvirt_conn
+        )
+        self.addCleanup(
+            setattr, self.app, "_domain_event_callback_id", old_cb_id
+        )
+
+        stopped_domain = mock.Mock()
+        stopped_domain.isActive.return_value = False
+        running_domain = mock.Mock()
+        running_domain.isActive.return_value = True
+        domains_by_uuid = {
+            self.appvm.uuid.bytes: stopped_domain,
+            self.appvm_alt.uuid.bytes: running_domain,
+        }
+
+        new_conn = mock.Mock()
+        new_conn.domainEventRegisterAny.return_value = 99
+        new_conn.lookupByUUID.side_effect = lambda uuid: domains_by_uuid[uuid]
+        old_conn = mock.Mock()
+        self.app.vmm._offline_mode = False
+        self.app.vmm._libvirt_conn = new_conn
+        self.app._domain_event_callback_id = 42
+
+        # Already halted VM: stale handle is dropped, no libvirt lookup needed.
+        self.template._is_running = False
+        self.template._libvirt_domain = mock.Mock()
+
+        # Was running before restart, stopped during restart.
+        self.appvm._is_running = True
+        self.appvm._power_state = "Running"
+        self.appvm._libvirt_domain = mock.Mock()
+
+        # Still running (and mid-shutdown) after restart.
+        self.appvm_alt._is_running = True
+        self.appvm_alt._power_state = "Halting"
+        self.appvm_alt._libvirt_domain = mock.Mock()
+
+        with (
+            mock.patch.object(
+                self.appvm, "on_libvirt_domain_stopped"
+            ) as mock_stopped_cb,
+            mock.patch.object(
+                self.appvm_alt, "on_libvirt_domain_stopped"
+            ) as mock_running_cb,
+            mock.patch.object(
+                self.template, "on_libvirt_domain_stopped"
+            ) as mock_template_cb,
+        ):
+            self.app.register_event_handlers(old_connection=old_conn)
+
+        old_conn.domainEventDeregisterAny.assert_called_once_with(42)
+        new_conn.domainEventRegisterAny.assert_called_once_with(
+            None,
+            libvirt.VIR_DOMAIN_EVENT_ID_LIFECYCLE,
+            self.app._domain_event_callback,
+            None,
+        )
+        self.assertEqual(self.app._domain_event_callback_id, 99)
+        self.assertIsNone(self.template._libvirt_domain)
+        self.assertIs(self.appvm._libvirt_domain, stopped_domain)
+        self.assertIs(self.appvm_alt._libvirt_domain, running_domain)
+        stopped_domain.isActive.assert_called_once_with()
+        running_domain.isActive.assert_called_once_with()
+        mock_stopped_cb.assert_called_once_with(
+            detail=libvirt.VIR_DOMAIN_EVENT_STOPPED_SHUTDOWN
+        )
+        mock_running_cb.assert_not_called()
+        mock_template_cb.assert_not_called()
+        self.assertFalse(self.appvm._is_running)
+        self.assertTrue(self.appvm_alt._is_running)
+        # Do not clobber in-progress power state on a still-running VM.
+        self.assertEqual(self.appvm_alt._power_state, "Halting")
+
+    def test_311_register_event_handlers_without_old_conn_keeps_cache(self):
+        """Initial registration (old_connection=None) must not reset cached
+        _is_running or call on_libvirt_domain_stopped()."""
+        old_offline = self.app.vmm._offline_mode
+        old_libvirt_conn = self.app.vmm._libvirt_conn
+        old_cb_id = self.app._domain_event_callback_id
+        self.addCleanup(setattr, self.app.vmm, "_offline_mode", old_offline)
+        self.addCleanup(
+            setattr, self.app.vmm, "_libvirt_conn", old_libvirt_conn
+        )
+        self.addCleanup(
+            setattr, self.app, "_domain_event_callback_id", old_cb_id
+        )
+
+        new_conn = mock.Mock()
+        new_conn.domainEventRegisterAny.return_value = 77
+        self.app.vmm._offline_mode = False
+        self.app.vmm._libvirt_conn = new_conn
+        self.appvm._is_running = True
+        domain = mock.Mock()
+        domain.isActive.return_value = False
+        self.appvm._libvirt_domain = domain
+
+        with mock.patch.object(
+            self.appvm, "on_libvirt_domain_stopped"
+        ) as mock_stopped_cb:
+            self.app.register_event_handlers()
+
+        domain.isActive.assert_not_called()
+        mock_stopped_cb.assert_not_called()
+        self.assertTrue(self.appvm._is_running)
+        self.assertEqual(self.app._domain_event_callback_id, 77)
+
+    def test_312_register_event_handlers_skips_transient_and_handles_error(
+        self,
+    ):
+        """Reconnect must not clobber a VM in Transient startup state and must
+        continue reconciling remaining VMs if one raises libvirtError."""
+        import libvirt
+
+        old_offline = self.app.vmm._offline_mode
+        old_libvirt_conn = self.app.vmm._libvirt_conn
+        old_cb_id = self.app._domain_event_callback_id
+        self.addCleanup(setattr, self.app.vmm, "_offline_mode", old_offline)
+        self.addCleanup(
+            setattr, self.app.vmm, "_libvirt_conn", old_libvirt_conn
+        )
+        self.addCleanup(
+            setattr, self.app, "_domain_event_callback_id", old_cb_id
+        )
+
+        libvirt_err = libvirt.libvirtError("libvirt lookup failed")
+        stopped_domain = mock.Mock()
+        stopped_domain.isActive.return_value = False
+
+        def lookup(uuid):
+            if uuid == self.appvm.uuid.bytes:
+                raise libvirt_err
+            return stopped_domain
+
+        new_conn = mock.Mock()
+        new_conn.domainEventRegisterAny.return_value = 101
+        new_conn.lookupByUUID.side_effect = lookup
+        self.app.vmm._offline_mode = False
+        self.app.vmm._libvirt_conn = new_conn
+
+        self.template._is_running = True
+        self.template._power_state = "Transient"
+        self.template._libvirt_domain = mock.Mock()
+
+        self.appvm._is_running = True
+        self.appvm._libvirt_domain = mock.Mock()
+
+        self.appvm_alt._is_running = True
+        self.appvm_alt._libvirt_domain = mock.Mock()
+
+        with (
+            mock.patch.object(
+                libvirt_err,
+                "get_error_code",
+                return_value=libvirt.VIR_ERR_NO_DOMAIN + 1,
+            ),
+            mock.patch.object(
+                self.template, "on_libvirt_domain_stopped"
+            ) as mock_template_cb,
+            mock.patch.object(
+                self.appvm, "on_libvirt_domain_stopped"
+            ) as mock_err_cb,
+            mock.patch.object(
+                self.appvm_alt, "on_libvirt_domain_stopped"
+            ) as mock_after_cb,
+            mock.patch.object(self.app.log, "exception") as mock_log_exc,
+        ):
+            self.app.register_event_handlers(old_connection=mock.Mock())
+
+        self.assertIsNone(self.template._libvirt_domain)
+        self.assertEqual(self.template._power_state, "Transient")
+        mock_template_cb.assert_not_called()
+        mock_err_cb.assert_not_called()
+        mock_log_exc.assert_called_once()
+        mock_after_cb.assert_called_once_with(
+            detail=libvirt.VIR_DOMAIN_EVENT_STOPPED_SHUTDOWN
+        )
+
     @qubes.tests.skipUnlessGit
     def test_900_example_xml_in_doc(self):
         path = os.path.join(qubes.tests.in_git, "doc/example.xml")
