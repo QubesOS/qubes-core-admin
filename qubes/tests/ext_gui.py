@@ -180,3 +180,97 @@ class TC_71_GUIVM(qubes.tests.QubesTestCase):
         self._load(work)
         self.assertIsNone(work.guivm)
         work.log.error.assert_called_once_with(mock.ANY, "work", gui_x)
+
+
+class TC_72_GuiFeaturePermission(qubes.tests.QubesTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ext = qubes.ext.gui.GUI()
+
+    def _call(self, vm, event, feature, dest):
+        self.ext.on_feature_set_or_remove(vm, event, feature, dest=dest)
+
+    def _prop(self, vm, event, prop):
+        self.ext.on_property_set_or_reset(vm, event, prop)
+
+    def test_000_protected_features_denied(self):
+        vm = mock.MagicMock()
+        dest = mock.MagicMock()
+        dest.guivm = mock.MagicMock()
+        for feature in qubes.ext.gui.PROTECTED_FEATURES:
+            for event in (
+                "admin-permission:admin.vm.feature.Set",
+                "admin-permission:admin.vm.feature.Remove",
+            ):
+                with self.subTest(feature=feature, event=event):
+                    with self.assertRaises(qubes.exc.PermissionDenied):
+                        self._call(vm, event, feature, dest)
+
+    def test_001_admin_and_guivm_allowed(self):
+        adminvm = mock.MagicMock(spec=qubes.vm.adminvm.AdminVM)
+        dest = mock.MagicMock()
+        dest.guivm = mock.MagicMock()
+        for event in (
+            "admin-permission:admin.vm.feature.Set",
+            "admin-permission:admin.vm.feature.Remove",
+        ):
+            with self.subTest(event=event):
+                self._call(adminvm, event, "gui-allow-fullscreen", dest)
+                self._call(dest.guivm, event, "gui-allow-fullscreen", dest)
+
+    def test_002_unprotected_features_allowed(self):
+        vm = mock.MagicMock()
+        dest = mock.MagicMock()
+        dest.guivm = mock.MagicMock()
+        for feature in ("gui", "gui-emulated"):
+            for event in (
+                "admin-permission:admin.vm.feature.Set",
+                "admin-permission:admin.vm.feature.Remove",
+            ):
+                with self.subTest(feature=feature, event=event):
+                    self._call(vm, event, feature, dest)
+
+    def test_003_headless_and_no_guivm_dest(self):
+        vm = mock.MagicMock()
+        headless = mock.MagicMock()
+        headless.guivm = None
+        admin_dest = mock.MagicMock(spec=qubes.vm.adminvm.AdminVM)
+        for dest in (headless, admin_dest):
+            with self.subTest(dest=dest):
+                with self.assertRaises(qubes.exc.PermissionDenied):
+                    self._call(
+                        vm,
+                        "admin-permission:admin.vm.feature.Set",
+                        "gui-allow-fullscreen",
+                        dest,
+                    )
+
+    def test_004_guivm_property_denied(self):
+        vm = mock.MagicMock()
+        dest = mock.MagicMock()
+        for event in (
+            "admin-permission:admin.vm.property.Set",
+            "admin-permission:admin.vm.property.Reset",
+        ):
+            with self.subTest(event=event):
+                with self.assertRaises(qubes.exc.PermissionDenied):
+                    self._prop(vm, event, "guivm")
+
+    def test_005_guivm_property_adminvm_allowed(self):
+        adminvm = mock.MagicMock(spec=qubes.vm.adminvm.AdminVM)
+        for event in (
+            "admin-permission:admin.vm.property.Set",
+            "admin-permission:admin.vm.property.Reset",
+        ):
+            with self.subTest(event=event):
+                self._prop(adminvm, event, "guivm")
+
+    def test_006_other_properties_allowed(self):
+        vm = mock.MagicMock()
+        for event in (
+            "admin-permission:admin.vm.property.Set",
+            "admin-permission:admin.vm.property.Reset",
+        ):
+            with self.subTest(event=event):
+                self._prop(vm, event, "label")
+                self._prop(vm, event, "memory")
