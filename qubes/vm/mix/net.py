@@ -761,6 +761,33 @@ class NetVMMixin(qubes.events.Emitter):
         if self.is_running() and self.netvm:
             self.netvm.reload_firewall_for_vm(self)  # pylint: disable=no-member
 
+    @qubes.events.handler("domain-pre-start")
+    def on_domain_pre_start(self, _event, **_kwargs):
+        """Refuse to start with an IP address that another qube uses.
+
+        The netvm keeps firewall rules per IP address, so the rules of this
+        qube would replace those of the other one.
+        """
+        if not self.netvm:
+            return
+        pairs = (("ip", self.ip), ("ip6", self.ip6))
+        for vm in self.netvm.connected_vms:
+            if vm is self:
+                continue
+            for prop, addr in pairs:
+                if addr is None or getattr(vm, prop) != addr:
+                    continue
+                if vm.is_halted():
+                    break
+                raise qubes.exc.QubesVMError(
+                    self,
+                    "IP address already in use by a qube connected to "
+                    "{!s}. To list qubes with this address, run "
+                    "'qvm-ls --prefs {!s}={!s}' in the interface qube.".format(
+                        self.netvm, prop, addr
+                    ),
+                )
+
     @qubes.events.handler("domain-pre-spawn")
     def on_pre_spawn(self, event, **kwargs):
         """Prepare qubesdb in netvm entries before relevant interface
