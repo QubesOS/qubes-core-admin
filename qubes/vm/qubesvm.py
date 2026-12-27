@@ -1936,6 +1936,29 @@ class QubesVM(qubes.vm.mix.net.NetVMMixin, qubes.vm.LocalVM):
 
         asyncio.ensure_future(self._domain_stopped_coro(detail=detail))
 
+    def on_libvirt_reconnect(self):
+        """Reconcile cached running state after a libvirt reconnect.
+
+        Clears the stale libvirt domain handle bound to the old connection and
+        re-queries libvirt for qubes that were believed to be running, so a
+        shutdown missed during the restart triggers
+        :py:meth:`on_libvirt_domain_stopped`.
+        """
+        if self._libvirt_domain is not None:
+            self._libvirt_domain = None
+
+        if self._is_running is False:
+            return
+
+        if self._power_state == "Transient":
+            return
+
+        self._is_running = None
+        if not self.is_running():
+            self.on_libvirt_domain_stopped(
+                detail=libvirt.VIR_DOMAIN_EVENT_STOPPED_SHUTDOWN
+            )
+
     async def _domain_stopped_coro(self, detail):
         async with self._domain_stopped_lock:
             assert not self._domain_stopped_event_handled

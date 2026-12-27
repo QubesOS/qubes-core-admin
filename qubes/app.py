@@ -1918,14 +1918,19 @@ class Qubes(qubes.PropertyHolder):
             )
         )
         if old_connection:
-            # If this is libvirt restart, check if ensure no shutdown events
+            # If this is libvirt restart, check to ensure no shutdown events
             # were missed. on_libvirt_domain_stopped() can deal with duplicated
             # events.
             for vm in self.domains.values():
-                if not vm.is_running():
-                    vm.on_libvirt_domain_stopped(
-                        detail=libvirt.VIR_DOMAIN_EVENT_STOPPED_SHUTDOWN
-                    )
+                if isinstance(vm, qubes.vm.qubesvm.QubesVM):
+                    try:
+                        vm.on_libvirt_reconnect()
+                    except libvirt.libvirtError:
+                        self.log.exception(
+                            "Failed to refresh libvirt state for %s after "
+                            "reconnect",
+                            vm.name,
+                        )
 
     def _domain_event_callback(self, _conn, domain, event, detail, _opaque):
         """Generic libvirt event handler (virConnectDomainEventCallback),
