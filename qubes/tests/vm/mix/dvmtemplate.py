@@ -294,6 +294,8 @@ class TC_00_DVMTemplateMixin(
                 self.appvm.features["preload-dispvm-max"] = preload_max
                 self.appvm.features["preload-dispvm"] = preload_list
                 self.assertEqual(self.appvm.can_preload(), expected_value)
+        self.appvm.tags.add("backup-restore-in-progress")
+        self.assertFalse(self.appvm.can_preload())
 
     @mock.patch(
         "qubes.vm.mix.dvmtemplate.DVMTemplateMixin.remove_preload_excess"
@@ -331,6 +333,17 @@ class TC_00_DVMTemplateMixin(
                 self.adminvm.features["preload-dispvm-threshold"] = value
                 threshold = self.appvm.get_feat_preload_threshold()
                 self.assertEqual(threshold, int(value or 0) * 1024**2)
+
+    @mock.patch("qubes.vm.dispvm.DispVM.from_appvm")
+    def test_014_dvm_preload_skips_restore_in_progress(self, mock_from_appvm):
+        self.appvm.features["preload-dispvm-max"] = "1"
+        self.appvm.tags.add("backup-restore-in-progress")
+        self.loop.run_until_complete(
+            self.appvm.on_domain_preload_dispvm_used(
+                "domain-preload-dispvm-start"
+            )
+        )
+        mock_from_appvm.assert_not_called()
 
     @mock.patch("qubes.events.Emitter.fire_event_async")
     @mock.patch(
