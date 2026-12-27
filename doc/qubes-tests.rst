@@ -105,6 +105,90 @@ To stop a run, press Ctrl-C. pytest finishes the current test and its
 cleanup, then stops. Press Ctrl-C again to interrupt the current test at
 once.
 
+Native pytest tests
+^^^^^^^^^^^^^^^^^^^
+
+New integration tests are plain pytest tests instead of
+:py:class:`unittest.TestCase` classes. They need pytest 9 and pytest-asyncio
+1.3 or later; the support is in :py:mod:`qubes.tests.plugin`. For example,
+this per-template test written with :py:class:`qubes.tests.SystemTestCase`::
+
+   import sys
+   import qubes.tests
+
+   class TC_00_ExampleMixin:
+       def test_000_start(self):
+           self.init_default_template(self.template)
+           vm = self.app.add_new_vm(
+               "AppVM", label="red", name=self.make_vm_name("vm")
+           )
+           self.loop.run_until_complete(vm.create_on_disk())
+           self.app.save()
+           self.loop.run_until_complete(vm.start())
+           self.assertTrue(vm.is_running())
+
+   def create_testcases_for_templates():
+       yield from qubes.tests.create_testcases_for_templates(
+           "TC_00_Example",
+           TC_00_ExampleMixin,
+           qubes.tests.SystemTestCase,
+           module=sys.modules[__name__],
+       )
+
+   def load_tests(loader, tests, pattern):
+       tests.addTests(
+           loader.loadTestsFromNames(create_testcases_for_templates())
+       )
+       return tests
+
+   qubes.tests.maybe_create_testcases_on_import(create_testcases_for_templates)
+
+is written as a native pytest test like this::
+
+   import pytest
+
+   class TC_00_Example:
+       __test__ = True
+
+       async def test_000_start(self, private_qubesd, template):
+           private_qubesd.init_default_template(template)
+           app = private_qubesd.app
+           vm = app.add_new_vm(
+               "AppVM", label="red", name=private_qubesd.make_vm_name("vm")
+           )
+           await vm.create_on_disk()
+           app.save()
+           await vm.start()
+           assert vm.is_running()
+
+- openQA reports rely on a strict ``TC_*`` naming scheme, so we set
+  ``__test__ = True`` to collect the test class (pytest only collects
+  classes named ``Test*`` by default). In order to accommodate openQA
+  naming conventions, tests taking a ``template`` argument must be defined
+  in such a class.
+- Declare async fixtures with
+  ``@pytest_asyncio.fixture(loop_scope="session")``, so that they run on the
+  same event loop as the tests that use them.
+- A test taking a ``template`` argument runs once per template, like the
+  classes made by :py:func:`qubes.tests.create_testcases_for_templates`;
+  ``@pytest.mark.include_dom0`` adds a run with ``template=None``.
+- Test qubes (named with the ``test-inst-`` prefix) are removed automatically
+  after the test.
+- ``private_qubesd`` is :py:class:`qubes.tests.SystemTestCase` as a fixture:
+  qubesd runs inside the test process, on a copy of :file:`qubes.xml`. As with
+  that class, the system qubesd must be stopped first.
+- An ``async def`` test fails after 900 seconds, or the time given by
+  ``@pytest.mark.async_timeout(seconds)``. The setup and the teardown of
+  each async fixture have the same 900 seconds limit. On slower machines,
+  ``QUBES_TEST_TIMEOUT_FACTOR`` multiplies all these timeouts.
+  Note: Code that blocks the event loop (``subprocess.run()``,
+  ``time.sleep()``) cannot be interrupted by the timeout.
+- A test that leaves tasks, loop callbacks, open file descriptors, Qubes or
+  libvirt objects behind, never awaits a coroutine, or does not close a file,
+  fails.
+- With ``QUBES_TEST_WAIT_ON_FAIL=1``, a failed test waits for Enter on the
+  terminal before its cleanup.
+
 Special Qubes-specific considerations
 -------------------------------------
 

@@ -441,6 +441,8 @@ done
 %{python3_sitelib}/qubes/tests/__pycache__/*
 %{python3_sitelib}/qubes/tests/__init__.py
 %{python3_sitelib}/qubes/tests/conftest.py
+%{python3_sitelib}/qubes/tests/plugin.py
+%{python3_sitelib}/qubes/tests/plugin_selftest.py
 %{python3_sitelib}/qubes/tests/run.py
 %{python3_sitelib}/qubes/tests/extra.py
 

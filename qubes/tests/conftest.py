@@ -30,6 +30,7 @@ import pytest
 
 import qubes.api.admin
 import qubes.tests
+import qubes.tests.plugin
 
 # Make the integration test modules create their per-template classes on
 # import. Only in dom0: listing the templates needs qubes.xml.
@@ -62,7 +63,7 @@ logging.setLogRecordFactory(_eager_record_factory)
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Refuse to run system tests while qubesd runs, unless
+    """Refuse to run the tests that need qubesd stopped while it runs, unless
     QUBES_TEST_ALLOW_RUNNING_ALONG_QUBESD is set.
     """
     if os.environ.get("QUBES_TEST_ALLOW_RUNNING_ALONG_QUBESD"):
@@ -73,7 +74,9 @@ def pytest_collection_modifyitems(
         return
     for item in items:
         cls = getattr(item, "cls", None)
-        if cls is not None and issubclass(cls, qubes.tests.SystemTestCase):
+        if (
+            cls is not None and issubclass(cls, qubes.tests.SystemTestCase)
+        ) or "private_qubesd" in getattr(item, "fixturenames", ()):
             raise pytest.UsageError(
                 "refusing to run system tests until qubesd is disabled"
                 " (or set QUBES_TEST_ALLOW_RUNNING_ALONG_QUBESD=1, which is"
@@ -163,12 +166,26 @@ def pytest_runtest_protocol(
     cls = getattr(item, "cls", None)
     if cls is not None:
         attributes["classname"] = "{}.{}".format(cls.__module__, cls.__name__)
+    params = getattr(getattr(item, "callspec", None), "params", {})
+    if cls is not None and "template" in params:
+        # like the per-template classes of the unittest-based tests:
+        # TC_00_Foo_<template>.test_000_bar, TC_00_Foo for dom0
+        # not a str: None for dom0, or no templates at all
+        if isinstance(params["template"], str):
+            attributes["classname"] += "_" + params["template"]
+        if set(params) == {"template"} and isinstance(item, pytest.Function):
+            attributes["name"] = item.originalname
     item.user_properties.extend(attributes.items())
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    """Register the Ctrl-C handling for the run."""
+    """Load the native test plugin, and register the Ctrl-C handling for the
+    run.
+    """
+    # imported above: import_plugin() would warn it cannot rewrite its
+    # asserts
+    config.pluginmanager.register(qubes.tests.plugin, "qubes.tests.plugin")
     # loaded late with --pyargs: pytest_addoption/sessionstart are not called
     if (
         threading.current_thread() is threading.main_thread()
