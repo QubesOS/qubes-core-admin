@@ -1135,6 +1135,12 @@ class DeviceInfo(VirtualDevice):
         """
         return self._attachment
 
+    @property
+    def attachments(self) -> "frozenset[QubesVM]":
+        """Frontends using this device. Shareable devices may override this."""
+        frontend = self.attachment
+        return frozenset() if frontend is None else frozenset((frontend,))
+
     def serialize(self) -> bytes:
         """
         Serialize an object to be transmitted via Qubes API.
@@ -1458,12 +1464,11 @@ class DeviceAssignment:
         """
         Is the device attached to the fronted domain?
 
-        Returns False if device is attached to different domain
+        A shared device may be attached to several domains at once.
         """
-        for device in self.devices:
-            if device.attachment and device.attachment == self.frontend_domain:
-                return True
-        return False
+        return any(
+            self.frontend_domain in device.attachments for device in self.devices
+        )
 
     @property
     def required(self) -> bool:
