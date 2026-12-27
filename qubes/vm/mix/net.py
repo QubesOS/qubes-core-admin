@@ -683,54 +683,65 @@ class NetVMMixin(qubes.events.Emitter):
                 "property-reset:visible_gateway6", name="visible_gateway6"
             )
 
-    @qubes.events.handler("feature-pre-set:net.fake-ip")
-    def on_feature_pre_set_net_fake_ip(
-        self, event, name, newvalue, oldvalue=None
-    ):
+    @qubes.events.handler(
+        "domain-feature-pre-set:net.fake-ip",
+        "domain-feature-pre-set:net.fake-gateway",
+        "domain-feature-pre-set:net.fake-netmask",
+    )
+    def on_feature_pre_set_net_fake(self, event, feature, value, oldvalue=None):
         # pylint: disable=unused-argument
         # format validation
-        ipaddress.IPv4Address(newvalue)
+        if not value:
+            return
+        if (
+            event == "domain-feature-pre-set:net.fake-netmask"
+            and value.isascii()
+            and value.isdigit()
+        ):
+            if not 0 <= int(value) <= 24:
+                raise qubes.exc.QubesValueError("Invalid netmask value")
+            return
+        try:
+            ipaddress.IPv4Address(value)
+        except ValueError:
+            raise qubes.exc.QubesValueError(
+                "Invalid {} value: {!r}".format(feature, value)
+            )
 
-    @qubes.events.handler("feature-pre-set:net.fake-gateway")
-    def on_feature_pre_set_net_fake_gw(
-        self, event, name, newvalue, oldvalue=None
+    @qubes.events.handler(
+        "domain-feature-set:net.fake-ip",
+        "domain-feature-delete:net.fake-ip",
+    )
+    def on_feature_set_net_fake_ip(
+        self, event, feature, value=None, oldvalue=None
     ):
         # pylint: disable=unused-argument
-        # format validation
-        ipaddress.IPv4Address(newvalue)
-
-    @qubes.events.handler("feature-pre-set:net.fake-netmask")
-    def on_feature_pre_set_net_fake_nm(
-        self, event, name, newvalue, oldvalue=None
-    ):
-        # pylint: disable=unused-argument
-        # format validation
-        if not newvalue.isdigit():
-            ipaddress.IPv4Address(newvalue)
-        elif not 0 <= int(newvalue) <= 24:
-            raise qubes.exc.QubesValueError("Invalid netmask value")
-
-    @qubes.events.handler("feature-set:net.fake-ip")
-    def on_feature_set_net_fake_ip(self, event, name, newvalue, oldvalue=None):
-        # pylint: disable=unused-argument
-        if oldvalue == newvalue:
+        if event.startswith("domain-feature-set:") and oldvalue == value:
             return
         self.fire_event("property-reset:visible_ip", name="visible_ip")
         for vm in self.connected_vms:
             vm.fire_event(
                 "property-reset:visible_gateway", name="visible_gateway"
             )
+        if self.netvm and self.netvm.is_running():
+            self.netvm.reload_connected_ips()
 
-    @qubes.events.handler("feature-set:ipv6")
-    def on_feature_set_ipv6(self, event, name, newvalue, oldvalue=None):
+    @qubes.events.handler(
+        "domain-feature-set:ipv6", "domain-feature-delete:ipv6"
+    )
+    def on_feature_set_ipv6(self, event, feature, value=None, oldvalue=None):
         # pylint: disable=unused-argument
-        if oldvalue == newvalue:
+        if event.startswith("domain-feature-set:") and oldvalue == value:
             return
         self.fire_event("property-reset:visible_ip6", name="visible_ip6")
         for vm in self.connected_vms:
             vm.fire_event(
                 "property-reset:visible_gateway6", name="visible_gateway6"
             )
+        if self.netvm and self.netvm.is_running():
+            self.netvm.reload_connected_ips()
+        if self.provides_network and self.is_running():
+            self.reload_connected_ips()
 
     @qubes.events.handler("property-set:provides_network")
     def on_property_set_provides(self, _event, name, newvalue, oldvalue=None):
