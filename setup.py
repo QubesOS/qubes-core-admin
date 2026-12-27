@@ -74,6 +74,7 @@ if __name__ == "__main__":
                 "qubes.ext.r3compatibility = qubes.ext.r3compatibility:R3Compatibility",
                 "qubes.ext.relay = qubes.ext.relay:Relay",
                 "qubes.ext.services = qubes.ext.services:ServicesExtension",
+                "qubes.ext.sriov = qubes.ext.sriov:SRIOVPoolExtension",
                 "qubes.ext.supported_features = qubes.ext.supported_features:SupportedFeaturesExtension",
                 "qubes.ext.vm_config = qubes.ext.vm_config:VMConfig",
                 "qubes.ext.windows = qubes.ext.windows:WindowsFeatures",

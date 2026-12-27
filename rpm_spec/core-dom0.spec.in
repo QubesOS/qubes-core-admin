@@ -463,6 +463,7 @@ done
 %{python3_sitelib}/qubes/ext/relay.py
 %{python3_sitelib}/qubes/ext/r3compatibility.py
 %{python3_sitelib}/qubes/ext/services.py
+%{python3_sitelib}/qubes/ext/sriov.py
 %{python3_sitelib}/qubes/ext/supported_features.py
 %{python3_sitelib}/qubes/ext/utils.py
 %{python3_sitelib}/qubes/ext/windows.py
@@ -491,6 +492,7 @@ done
 %{python3_sitelib}/qubes/tests/ext_custom_persist.py
 %{python3_sitelib}/qubes/tests/ext_gui.py
 %{python3_sitelib}/qubes/tests/ext_services.py
+%{python3_sitelib}/qubes/tests/ext_sriov.py
 %{python3_sitelib}/qubes/tests/ext_supported_features.py
 %{python3_sitelib}/qubes/tests/ext_vm_config.py
 %{python3_sitelib}/qubes/tests/ext_windows.py

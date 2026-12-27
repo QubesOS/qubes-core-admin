@@ -1880,6 +1880,7 @@ def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
         "qubes.tests.ext_custom_persist",
         "qubes.tests.ext_gui",
         "qubes.tests.ext_services",
+        "qubes.tests.ext_sriov",
         "qubes.tests.ext_supported_features",
         "qubes.tests.ext_vm_config",
         "qubes.tests.ext_windows",
