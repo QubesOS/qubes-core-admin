@@ -244,6 +244,49 @@ class TC_00_VMs(AdminAPITestCase):
                     f"test-vm1 class=AppVM state=Halted uuid={self.vm.uuid}\n",
                 )
 
+    def test_003_get_all_data(self):
+        """Each block matches List and the corresponding GetAll response."""
+        self.vm.kernelopts = "first\n\nsecond\\end"
+        lines = self.call_mgmt_func(b"admin.vm.List", b"dom0").splitlines()
+        expected = ""
+        for line in lines:
+            name = line.split()[0].encode()
+            expected += line + "\n" + self.call_mgmt_func(
+                b"admin.vm.property.GetAll", name
+            ) + "\n"
+        self.assertEqual(
+            self.call_mgmt_func(b"admin.vm.GetAllData", b"dom0"), expected
+        )
+
+    def test_004_get_all_data_policy(self):
+        """List and property permissions apply separately to each VM."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = pathlib.Path(tmpdir)
+            (path / "admin.policy").write_text(
+                "admin.vm.List * @anyvm @adminvm allow\n"
+                "admin.vm.List * @anyvm test-vm1 allow\n"
+                "admin.vm.property.GetAll * @anyvm test-vm1 allow\n"
+                "admin.vm.property.GetAll * @anyvm test-template allow\n"
+            )
+            with unittest.mock.patch(
+                "qubes.ext.admin.AdminExtension._instance.policy_cache.paths",
+                [path],
+            ):
+                request = qubes.api.admin.QubesAdminAPI(
+                    self.app, b"test-vm1", b"admin.vm.GetAllData", b"dom0", b""
+                )
+                result = self.loop.run_until_complete(
+                    request.execute(untrusted_payload=b"")
+                )
+        self.assertEqual(
+            result,
+            self.call_mgmt_func(b"admin.vm.List", b"dom0").splitlines()[0]
+            + "\n\n"
+            + self.call_mgmt_func(b"admin.vm.List", b"test-vm1")
+            + self.call_mgmt_func(b"admin.vm.property.GetAll", b"test-vm1")
+            + "\n",
+        )
+
     def test_010_vm_property_list(self):
         # this test is kind of stupid, but at least check if appropriate
         # admin-permission event is fired

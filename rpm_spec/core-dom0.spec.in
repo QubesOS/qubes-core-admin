@@ -226,6 +226,7 @@ admin.vm.CreateInPool.DispVM
 admin.vm.CreateInPool.StandaloneVM
 admin.vm.CreateInPool.TemplateVM
 admin.vm.CurrentState
+admin.vm.GetAllData
 admin.vm.Kill
 admin.vm.List
 admin.vm.Pause

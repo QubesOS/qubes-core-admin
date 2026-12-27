@@ -5,6 +5,8 @@
 ## be called if some properties are allowed but not all, so mute the spurious
 ## notification
 
+admin.vm.GetAllData      * @anyvm @adminvm deny notify=no
+
 admin.vm.property.GetAll * @anyvm @anyvm   deny notify=no
 admin.vm.property.GetAll * @anyvm @adminvm deny notify=no
 

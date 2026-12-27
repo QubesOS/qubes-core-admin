@@ -22,6 +22,7 @@ Qubes OS Management API
 """
 
 import asyncio
+import copy
 import functools
 import grp
 import os
@@ -156,12 +157,36 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         else:
             domains = self.fire_event_for_filter([self.dest])
 
-        return "".join(
-            "{} class={} state={} uuid={}\n".format(
-                vm.name, vm.__class__.__name__, vm.get_power_state(), vm.uuid
-            )
-            for vm in sorted(domains)
+        return "".join(self._vm_line(vm) for vm in sorted(domains))
+
+    @staticmethod
+    def _vm_line(vm):
+        return "{} class={} state={} uuid={}\n".format(
+            vm.name, vm.__class__.__name__, vm.get_power_state(), vm.uuid
         )
+
+    @qubes.api.method(
+        "admin.vm.GetAllData",
+        wants_payload=False,
+        wants_arg=False,
+        dest_adminvm=True,
+        scope="global",
+        read=True,
+    )
+    async def vm_get_all_data(self):
+        """Return List and GetAll lines for each VM, then a blank line."""
+        domains = self.fire_event_for_filter(self.app.domains)
+        request = copy.copy(self)
+        request.method = "admin.vm.List"
+        domains = sorted(request.fire_event_for_filter(domains))
+        request.method = "admin.vm.property.GetAll"
+        result = []
+        for vm in domains:
+            result.append(self._vm_line(vm))
+            request.dest = vm
+            result.append(request._property_get_all(vm, bulk=True))
+            result.append("\n")
+        return "".join(result)
 
     @qubes.api.method(
         "admin.vm.property.List",
@@ -273,10 +298,10 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
         """Get value all global properties"""
         return self._property_get_all(self.app)
 
-    def _property_get_all(self, dest):
+    def _property_get_all(self, dest, **kwargs):
         properties = dest.property_list()
 
-        properties = self.fire_event_for_filter(properties)
+        properties = self.fire_event_for_filter(properties, **kwargs)
 
         return "".join(
             "{} {}\n".format(
