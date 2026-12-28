@@ -628,6 +628,25 @@ class TC_02_DeviceInfo(qubes.tests.QubesTestCase):
         self.assertEqual(actual.port_id, "1-1.1.1")
         self.assertEqual(actual.devclass, "peripheral")
 
+    def test_022_deserialize_unescaped_backslashes(self):
+        serializer = qubes.device_protocol.DeviceSerializer
+        self.assertEqual(serializer.serialize_str("a\\b"), "'a\\b'")
+        # from a sender that does not escape them: a lone one is kept, a pair
+        # is read as one and a trailing one is rejected
+        for name in (rb"a\b", rb"a\\b"):
+            actual = DeviceInfo.deserialize(
+                b"1-1.1.1 name='" + name + b"' serial='1'", self.vm
+            )
+            self.assertEqual(actual.name, "a\\b")
+        actual = DeviceInfo.deserialize(
+            b"1-1.1.1 name='abc\\' serial='1'", self.vm
+        )
+        self.assertIsInstance(actual, UnknownDevice)
+
+    def test_023_deserialize_unterminated_value(self):
+        actual = DeviceInfo.deserialize(b"1-1.1.1 name='abc", self.vm)
+        self.assertIsInstance(actual, UnknownDevice)
+
     def test_030_serialize_and_deserialize(self):
         device = DeviceInfo(
             Port(
@@ -654,6 +673,28 @@ class TC_02_DeviceInfo(qubes.tests.QubesTestCase):
         self.assertEqual(deserialized.data, device.data)
         self.assertEqual(deserialized.interfaces[0], device.interfaces[0])
         self.assertEqual(deserialized.interfaces[1], device.interfaces[1])
+
+    def test_031_serialize_and_deserialize_quoted_values(self):
+        device = DeviceInfo(
+            Port(self.vm, "1-1.1.1", "testclass"),
+            vendor="x' _interfaces=",
+            product="y\\' _vendor=",
+            manufacturer="trailing\\",
+            name="self=",
+            interfaces=[DeviceInterface("u030101")],
+        )
+        actual = DeviceInfo.deserialize(
+            b"1-1.1.1 " + device.serialize(), self.vm
+        )
+        for attr in (
+            "vendor",
+            "product",
+            "manufacturer",
+            "name",
+            "interfaces",
+            "data",
+        ):
+            self.assertEqual(getattr(actual, attr), getattr(device, attr))
 
 
 class TC_03_DeviceAssignment(qubes.tests.QubesTestCase):
@@ -824,6 +865,12 @@ class TC_03_DeviceAssignment(qubes.tests.QubesTestCase):
             actual.attach_automatically, expected.attach_automatically
         )
         self.assertEqual(actual.required, expected.required)
+        self.assertEqual(actual.options, expected.options)
+
+    def test_031_serialize_and_deserialize_quoted_option(self):
+        device = VirtualDevice(Port(self.vm, "1-1.1.1", "bus"))
+        expected = DeviceAssignment(device, options={"opt": "a\\' _b="})
+        actual = DeviceAssignment.deserialize(expected.serialize(), device)
         self.assertEqual(actual.options, expected.options)
 
     def test_040_qarg_roundtrip(self):
