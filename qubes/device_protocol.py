@@ -30,6 +30,7 @@ The same in `qubes-core-admin` and `qubes-core-admin-client`,
 should be moved to one place.
 """
 
+import re
 import string
 import sys
 from enum import Enum
@@ -76,6 +77,9 @@ class DeviceSerializer:
     )
     ALLOWED_CHARS_PARAM = ALLOWED_CHARS_KEY.union(set(string.punctuation + " "))
 
+    # key='value', where ' and \ inside the value are backslash-escaped
+    PROPERTY_REGEX = re.compile(r"([^=]*)='((?:[^'\\]|\\.)*)'(?: +|\Z)")
+
     @classmethod
     def unpack_properties(
         cls, untrusted_serialization: bytes
@@ -98,43 +102,23 @@ class DeviceSerializer:
         properties: Dict[str, str] = {}
         options: Dict[str, str] = {}
 
-        if not ut_decoded:
-            return properties, options
-
-        keys = []
-        values = []
-        ut_key, _, ut_rest = ut_decoded.partition("='")
-
-        key = cls.sanitize_str(
-            ut_key.strip(),
-            cls.ALLOWED_CHARS_KEY,
-            error_message="Invalid chars in property name: ",
-        )
-        keys.append(key)
-        while "='" in ut_rest:
-            ut_value_key, _, ut_rest = ut_rest.partition("='")
-            ut_value, _, ut_key = ut_value_key.rpartition("' ")
-            value = cls.sanitize_str(
-                cls.deserialize_str(ut_value),
-                cls.ALLOWED_CHARS_PARAM,
-                error_message="Invalid chars in property value: ",
-            )
-            values.append(value)
+        position = 0
+        while position < len(ut_decoded):
+            match = cls.PROPERTY_REGEX.match(ut_decoded, position)
+            if not match:
+                raise ProtocolError("Expected a quoted key='value' pair")
+            position = match.end()
+            ut_key, ut_value = match.groups()
             key = cls.sanitize_str(
                 ut_key.strip(),
                 cls.ALLOWED_CHARS_KEY,
                 error_message="Invalid chars in property name: ",
             )
-            keys.append(key)
-        ut_value = ut_rest[:-1]  # ending '
-        value = cls.sanitize_str(
-            cls.deserialize_str(ut_value),
-            cls.ALLOWED_CHARS_PARAM,
-            error_message="Invalid chars in property value: ",
-        )
-        values.append(value)
-
-        for key, value in zip(keys, values):
+            value = cls.sanitize_str(
+                cls.deserialize_str(ut_value),
+                cls.ALLOWED_CHARS_PARAM,
+                error_message="Invalid chars in property value: ",
+            )
             if key.startswith("_"):
                 # it's handled in cls.__init__
                 options[key[1:]] = value
@@ -221,14 +205,17 @@ class DeviceSerializer:
         """
         Serialize python string to ensure consistency.
         """
-        return "'" + str(value).replace("'", r"\'") + "'"
+        # double only the backslashes that deserialize_str() would take as
+        # an escape, so that other values stay as they were on the wire
+        escaped = re.sub(r"\\(?=[\\']|\Z)", r"\\\\", str(value))
+        return "'" + escaped.replace("'", r"\'") + "'"
 
     @staticmethod
     def deserialize_str(value: str) -> str:
         """
         Deserialize python string to ensure consistency.
         """
-        return value.replace(r"\'", "'")
+        return re.sub(r"\\([\\'])", r"\1", value)
 
     @staticmethod
     def sanitize_str(
