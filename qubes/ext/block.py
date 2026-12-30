@@ -638,6 +638,27 @@ class BlockDeviceExtension(qubes.ext.Extension):
             "device-attach:block", device=device, options=assignment.options
         )
 
+    @qubes.ext.handler("domain-pre-shutdown")
+    def on_domain_pre_shutdown(self, vm, event, **kwargs):
+        """
+        Refuse to shut down a vm while its block devices are in use.
+        """
+        # pylint: disable=unused-argument
+        if kwargs.get("force", False) or not vm.is_running():
+            return
+
+        frontends = {
+            front_vm.name
+            for front_vm in self.get_device_attachments(vm).values()
+            if front_vm != vm
+        }
+        if frontends:
+            raise qubes.exc.QubesVMInUseError(
+                vm,
+                "There are running VMs using block devices of this VM: "
+                "{}".format(", ".join(sorted(frontends))),
+            )
+
     @qubes.ext.handler("domain-shutdown")
     async def on_domain_shutdown(self, vm, event, **_kwargs):
         """
