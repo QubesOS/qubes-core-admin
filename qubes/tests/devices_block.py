@@ -1435,6 +1435,55 @@ class TC_00_Block(qubes.tests.QubesTestCase):
         self.ext.detach_and_notify.assert_called_once_with(front, exp_dev.port)
         self.assertEqual(self.ext.devices_cache, {"sys-usb": {}})
 
+    def attached_setup(self, front_running=True):
+        disk = """
+        <disk type="block" device="disk">
+            <driver name="phy" />
+            <source dev="/dev/sda" />
+            <target dev="xvdi" />
+            <backenddomain name="sys-usb" />
+        </disk>
+        """
+        back = TestVM(
+            get_qdb(mode="w"),
+            domain_xml=domain_xml_template.format(""),
+            name="sys-usb",
+        )
+        front = TestVM(
+            {},
+            domain_xml=domain_xml_template.format(disk),
+            name="front-vm",
+            running=front_running,
+        )
+        dom0 = TestVM(
+            {}, name="dom0", domain_xml=domain_xml_template.format("")
+        )
+        back.app.domains[0] = dom0
+        for vm in (back, front):
+            back.app.domains[vm.name] = vm
+        back.app.vmm.offline_mode = False
+        front.app = dom0.app = back.app
+        return back, front
+
+    def test_092_on_domain_pre_shutdown_backend_in_use(self):
+        back, _front = self.attached_setup()
+        with self.assertRaisesRegex(
+            qubes.exc.QubesVMInUseError, "block devices.*front-vm"
+        ):
+            self.ext.on_domain_pre_shutdown(back, "domain-pre-shutdown")
+
+    def test_093_on_domain_pre_shutdown_backend_in_use_force(self):
+        back, _front = self.attached_setup()
+        self.ext.on_domain_pre_shutdown(back, "domain-pre-shutdown", force=True)
+
+    def test_094_on_domain_pre_shutdown_frontend(self):
+        _back, front = self.attached_setup()
+        self.ext.on_domain_pre_shutdown(front, "domain-pre-shutdown")
+
+    def test_095_on_domain_pre_shutdown_frontend_halted(self):
+        back, _front = self.attached_setup(front_running=False)
+        self.ext.on_domain_pre_shutdown(back, "domain-pre-shutdown")
+
     def assert_no_devices(self, vm):
         self.assertEqual(list(self.ext.on_device_list_block(vm, None)), [])
         self.assertIsNone(self.ext.device_get(vm, "sda"))
