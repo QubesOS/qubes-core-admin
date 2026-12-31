@@ -693,6 +693,23 @@ netvm default=True type=vm \n"""
             ],
         )
 
+    def test_090_vm_volume_listsnapshots_timestamps(self):
+        volume = unittest.mock.Mock()
+        volume.revisions = {
+            "rev2": "2018-02-22T22:22:22",
+            "rev=1": "2018-01-11T11:11:11",
+        }
+        self.vm.volumes = {"private": volume}
+        value = self.call_mgmt_func(
+            b"admin.vm.volume.ListSnapshots",
+            b"test-vm1",
+            b"private",
+            b"timestamps",
+        )
+        self.assertEqual(
+            value, "rev=1=2018-01-11T11:11:11\nrev2=2018-02-22T22:22:22\n"
+        )
+
     def test_090_vm_volume_listsnapshots_invalid_volume(self):
         self.vm.volumes = unittest.mock.MagicMock()
         volumes_conf = {
