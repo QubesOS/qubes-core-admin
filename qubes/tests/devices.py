@@ -123,6 +123,27 @@ class TC_00_DeviceCollection(qubes.tests.QubesTestCase):
         # device-detach event not implemented, so manipulate object manually
         del self.device.data["test_frontend_domain"]
 
+    def test_shared_attachment(self):
+        first = TestVM(self.app, "first")
+        second = TestVM(self.app, "second")
+
+        class SharedDevice(TestDevice):
+            @property
+            def attachments(self):
+                return frozenset((first, second))
+
+        device = self.emitter.device = SharedDevice(
+            self.device.port, device_id="testdev", attachment=first
+        )
+        self.assertTrue(DeviceAssignment(device, frontend_domain=first).attached)
+        self.assertTrue(DeviceAssignment(device, frontend_domain=second).attached)
+        self.assertFalse(
+            DeviceAssignment(device, frontend_domain=self.emitter).attached
+        )
+        self.assertFalse(self.device.attachments)
+        single = TestDevice(self.device.port, attachment=first)
+        self.assertEqual(single.attachments, frozenset((first,)))
+
     def test_000_init(self):
         self.assertFalse(self.collection._set)
 
