@@ -4367,6 +4367,47 @@ running and private volume snapshots are disabled. Backup will fail!\n"
         with self.assertRaises(qubes.exc.ProtocolError):
             self.call_mgmt_func(b"admin.backup.Dom0HomeSize", b"test-vm1")
 
+    @unittest.mock.patch("qubes.utils.get_disk_usage")
+    @unittest.mock.patch("grp.getgrnam")
+    def test_616_backup_dom0_home_size_empty_qubes_group(
+        self, mock_getgrnam, mock_get_disk_usage
+    ):
+        mock_getgrnam.return_value.gr_mem = []
+        with self.assertRaisesRegex(
+            qubes.exc.QubesException, "No user in the qubes group"
+        ):
+            self.call_mgmt_func(b"admin.backup.Dom0HomeSize", b"dom0")
+        mock_get_disk_usage.assert_not_called()
+
+    @unittest.mock.patch("subprocess.check_call")
+    @unittest.mock.patch("grp.getgrnam")
+    def test_617_backup_info_dom0_empty_qubes_group(
+        self, mock_getgrnam, mock_check_call
+    ):
+        mock_getgrnam.return_value.gr_mem = []
+        backup_profile = (
+            "include:\n"
+            " - dom0\n"
+            "destination_vm: dom0\n"
+            "destination_path: /var/tmp\n"
+            "passphrase_text: test\n"
+        )
+        with tempfile.TemporaryDirectory() as profile_dir:
+            with open(
+                os.path.join(profile_dir, "testprofile.conf"), "w"
+            ) as profile_file:
+                profile_file.write(backup_profile)
+            with unittest.mock.patch(
+                "qubes.config.backup_profile_dir", profile_dir
+            ):
+                with self.assertRaisesRegex(
+                    qubes.exc.QubesException, "No user in the qubes group"
+                ):
+                    self.call_mgmt_func(
+                        b"admin.backup.Info", b"dom0", b"testprofile"
+                    )
+        mock_check_call.assert_not_called()
+
     @unittest.mock.patch("qubes.backup.Backup")
     def test_620_backup_execute(self, mock_backup):
         backup_profile = (
