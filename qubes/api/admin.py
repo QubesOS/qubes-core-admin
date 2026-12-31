@@ -2598,7 +2598,10 @@ class QubesAdminAPI(qubes.api.AbstractQubesAPI):
     async def backup_dom0_home_size(self):
         """Disk usage of the dom0 user home, as counted in a backup"""
         self.fire_event_for_permission()
-        local_user = grp.getgrnam("qubes").gr_mem[0]
+        try:
+            local_user = grp.getgrnam("qubes").gr_mem[0]
+        except (KeyError, IndexError):
+            raise qubes.exc.QubesException("No user in the qubes group")
         home_dir = pwd.getpwnam(local_user).pw_dir
         size = await asyncio.get_running_loop().run_in_executor(
             None, qubes.utils.get_disk_usage, home_dir

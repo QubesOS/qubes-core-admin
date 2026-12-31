@@ -446,7 +446,10 @@ class Backup:
 
         # Dom0 user home
         if 0 in [vm.qid for vm in self.vms_for_backup]:
-            local_user = grp.getgrnam("qubes").gr_mem[0]
+            try:
+                local_user = grp.getgrnam("qubes").gr_mem[0]
+            except (KeyError, IndexError):
+                raise qubes.exc.QubesException("No user in the qubes group")
             home_dir = pwd.getpwnam(local_user).pw_dir
 
             # Checking if target is not user home directory in dom0
