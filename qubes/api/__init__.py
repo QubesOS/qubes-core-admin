@@ -381,6 +381,7 @@ class AbstractQubesAPI:
 
 class QubesDaemonProtocol(asyncio.Protocol):
     buffer_size = 65536
+    firewall_set_buffer_size = 4 * 1024 * 1024
     header = struct.Struct("Bx")
 
     def __init__(
@@ -397,6 +398,7 @@ class QubesDaemonProtocol(asyncio.Protocol):
         self.event_sent = False
         self.mgmt = None
         self.hangup_watch = None
+        self._buffer_limit_upgraded = False
 
     def connection_made(self, transport):
         self.transport = transport
@@ -412,14 +414,31 @@ class QubesDaemonProtocol(asyncio.Protocol):
         self.transport = None
 
     # pylint: disable=arguments-differ,arguments-renamed
+    def _maybe_upgrade_buffer_limit(self):
+        if self._buffer_limit_upgraded or self.untrusted_buffer.closed:
+            return
+        buf = self.untrusted_buffer.getvalue()
+        nul_idx = buf.find(b"\0")
+        if nul_idx == -1:
+            return
+        self._buffer_limit_upgraded = True
+        header = buf[:nul_idx]
+        meth_arg = header.split(b" ", 1)[0]
+        if meth_arg == b"admin.vm.firewall.Set" or meth_arg.startswith(
+            b"admin.vm.firewall.Set+"
+        ):
+            self.buffer_size = max(self.buffer_size, self.firewall_set_buffer_size)
+
     def data_received(self, untrusted_data):
-        if self.len_untrusted_buffer + len(untrusted_data) > self.buffer_size:
+        if self.untrusted_buffer.closed:
+            return
+        self.len_untrusted_buffer += self.untrusted_buffer.write(untrusted_data)
+        self._maybe_upgrade_buffer_limit()
+        if self.len_untrusted_buffer > self.buffer_size:
             self.app.log.warning("request too long")
             self.transport.abort()
             self.untrusted_buffer.close()
             return
-
-        self.len_untrusted_buffer += self.untrusted_buffer.write(untrusted_data)
 
     # pylint: enable=arguments-differ,arguments-renamed
 

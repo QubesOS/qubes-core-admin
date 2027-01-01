@@ -3978,6 +3978,21 @@ updatevm default=True type=vm \n""".format(maxmem=self.app.maxmem)
         self.assertTrue(self.vm.firewall.save.called)
         self.assertFalse(self.app.save.called)
 
+    def test_585_firewall_set_large_payload(self):
+        self.vm.firewall.save = unittest.mock.Mock()
+        payload = "".join(
+            f"action=accept proto=tcp dsthost=198.51.100.{i % 250 + 1}/32 dstports=443-443\n"
+            for i in range(1500)
+        ).encode("ascii")
+        self.assertGreater(len(payload), 65536)
+
+        self.call_mgmt_func(
+            b"admin.vm.firewall.Set", b"test-vm1", b"", payload
+        )
+        self.assertEqual(len(self.vm.firewall.rules), 1500)
+        self.assertTrue(self.vm.firewall.save.called)
+        self.assertFalse(self.app.save.called)
+
     def test_581_firewall_set_multi(self):
         self.vm.firewall.save = unittest.mock.Mock()
         rules = [
