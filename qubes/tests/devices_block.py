@@ -614,6 +614,46 @@ class TC_00_Block(qubes.tests.QubesTestCase):
         )
         vm.libvirt_domain.attachDevice.assert_called_once_with(device_xml)
 
+    def test_042a_attach_valid_frontend_dev_values(self):
+        back_vm = TestVM(name="sys-usb", qdb=get_qdb(mode="w"))
+        for frontend_dev in ("xvda", "xvdj", "xvdaa", "xvdzz", "sda", "sdab"):
+            with self.subTest(frontend_dev=frontend_dev):
+                vm = TestVM({}, domain_xml=domain_xml_template.format(""))
+                dev = qubes.ext.block.BlockDevice(Port(back_vm, "sda", "block"))
+                self.ext.on_device_pre_attached_block(
+                    vm, "", dev, {"frontend-dev": frontend_dev}
+                )
+                self.assertIn(
+                    f'<target dev="{frontend_dev}" />',
+                    vm.libvirt_domain.attachDevice.call_args[0][0],
+                )
+
+    def test_042b_attach_invalid_frontend_dev_values(self):
+        back_vm = TestVM(name="sys-usb", qdb=get_qdb(mode="w"))
+        for frontend_dev in (
+            "xvdP",
+            "xvd",
+            "sd",
+            "xvd1",
+            "xvda1",
+            "xvdaaa",
+            "xvdi\n",
+            "qubes-root",
+            "",
+            "xvdi-bad",
+        ):
+            with self.subTest(frontend_dev=frontend_dev):
+                vm = TestVM({}, domain_xml=domain_xml_template.format(""))
+                dev = qubes.ext.block.BlockDevice(Port(back_vm, "sda", "block"))
+                with self.assertRaisesRegex(
+                    qubes.exc.QubesValueError,
+                    "Invalid frontend-dev option value:",
+                ):
+                    self.ext.on_device_pre_attached_block(
+                        vm, "", dev, {"frontend-dev": frontend_dev}
+                    )
+                vm.libvirt_domain.attachDevice.assert_not_called()
+
     def test_043_attach_invalid_option(self):
         back_vm = TestVM(name="sys-usb", qdb=get_qdb(mode="w"))
         vm = TestVM({}, domain_xml=domain_xml_template.format(""))
