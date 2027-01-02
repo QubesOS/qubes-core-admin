@@ -405,6 +405,38 @@ class TC_00_NetVMMixin(
                 mock_vmm.is_xen = True
                 self.loop.run_until_complete(vm.netvm.shutdown())
 
+    @patch("qubes.vm.qubesvm.QubesVM.is_halted", return_value=False)
+    def test_190_start_with_ip_in_use(self, mock_halted):
+        vm = self.get_vm()
+        self.setup_netvms(vm)
+        other = self.nonetvm
+        vm.fire_event("domain-pre-start", pre_event=True)
+        vm.ip6 = "abcd:efff::1"
+        for prop, addr in (("ip", vm.ip), ("ip6", vm.ip6)):
+            setattr(other, prop, addr)
+            with self.subTest(prop=prop):
+                with self.assertRaises(qubes.exc.QubesVMError) as error:
+                    vm.fire_event("domain-pre-start", pre_event=True)
+                self.assertIn("IP address already in use", str(error.exception))
+                self.assertIn(str(vm.netvm), str(error.exception))
+                self.assertIn(
+                    "qvm-ls --prefs {!s}={!s}".format(prop, addr),
+                    str(error.exception),
+                )
+                self.assertNotIn(other.name, str(error.exception))
+                # a halted qube may have the same address
+                mock_halted.return_value = True
+                vm.fire_event("domain-pre-start", pre_event=True)
+                # so may a qube behind another netvm
+                mock_halted.return_value = False
+                other.netvm = self.netvm2
+                vm.fire_event("domain-pre-start", pre_event=True)
+            del other.netvm
+            delattr(other, prop)
+            mock_halted.return_value = False
+        # a qube without a netvm
+        self.netvm1.fire_event("domain-pre-start", pre_event=True)
+
     def test_200_vmid_to_ipv4(self):
         testcases = (
             (1, "0.1"),
