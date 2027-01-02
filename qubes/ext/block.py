@@ -44,6 +44,7 @@ device_re = re.compile(r"\A[a-z0-9/-]{1,64}\Z")
 # FIXME: any better idea of desc_re?
 desc_re = re.compile(r"\A.{1,255}\Z")
 mode_re = re.compile(r"\A[rw]\Z")
+frontend_dev_re = re.compile(r"\A(?:xvd|sd)[a-z]{1,2}\Z")
 
 SYSTEM_DISKS = ("xvda", "xvdb", "xvdc")
 # xvdd is considered system disk only if vm.kernel is set
@@ -525,9 +526,11 @@ class BlockDeviceExtension(qubes.ext.Extension):
         # validate options
         for option, value in options.items():
             if option == "frontend-dev":
-                if not value.startswith("xvd") and not value.startswith("sd"):
+                if not isinstance(value, str) or not frontend_dev_re.fullmatch(
+                    value
+                ):
                     raise qubes.exc.QubesValueError(
-                        "Invalid frontend-dev option value: " + value
+                        "Invalid frontend-dev option value: " + str(value)
                     )
             elif option == "read-only":
                 options[option] = (
