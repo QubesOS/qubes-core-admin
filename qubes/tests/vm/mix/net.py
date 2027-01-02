@@ -163,12 +163,17 @@ class TC_00_NetVMMixin(
         self.setup_netvms(vm)
         with (
             patch("qubes.vm.qubesvm.QubesVM.is_running", lambda x: True),
-            patch("qubes.vm.qubesvm.QubesVM.is_paused", lambda x: True),
+            patch("qubes.vm.qubesvm.QubesVM.is_paused") as mock_is_paused,
             patch("qubes.vm.mix.net.NetVMMixin.attach_network") as mock_attach,
             patch("qubes.vm.mix.net.NetVMMixin.detach_network") as mock_detach,
             patch("qubes.vm.qubesvm.QubesVM.update_qdb_netvm_entries"),
-            patch("qubes.vm.qubesvm.QubesVM.run_service_for_stdio"),
+            patch("qubes.vm.qubesvm.QubesVM.is_qrexec_running") as mock_qrexec,
+            patch(
+                "qubes.vm.qubesvm.QubesVM.run_service_for_stdio"
+            ) as mock_run_service,
         ):
+            mock_is_paused.return_value = True
+            mock_qrexec.return_value = True
 
             with self.subTest("try to apply deferred netvm when not set"):
                 with patch(
@@ -328,6 +333,81 @@ class TC_00_NetVMMixin(
                 mock_attach.assert_not_called()
             vm.is_preload = False
             del vm.features["deferred-netvm-original"]
+
+            vm.features["qrexec"] = True
+            for qrexec_running in (False, True):
+                for netvm in (None, self.netvm1):
+                    mock_detach.reset_mock()
+                    mock_attach.reset_mock()
+                    mock_run_service.reset_mock()
+                    mock_qrexec.return_value = qrexec_running
+                    with self.subTest(
+                        "unpausing",
+                        qrexec_running=qrexec_running,
+                        netvm=netvm,
+                    ):
+                        mock_is_paused.return_value = True
+                        vm.netvm = netvm
+                        mock_is_paused.return_value = False
+                        self.loop.run_until_complete(
+                            vm.fire_event_async("domain-unpaused")
+                        )
+                        self.assertEqual(
+                            vm.features.get("deferred-netvm-original", None),
+                            None,
+                        )
+                        mock_detach.assert_called_once()
+                        if netvm is None:
+                            mock_attach.assert_not_called()
+                        else:
+                            mock_attach.assert_called_once()
+                        if qrexec_running:
+                            mock_run_service.assert_awaited_once()
+                        else:
+                            mock_run_service.assert_not_awaited()
+            mock_qrexec.return_value = True
+            del vm.features["qrexec"]
+
+            for paused_again in (False, True):
+                mock_is_paused.return_value = False
+                vm.netvm = self.netvm1
+                mock_detach.reset_mock()
+                mock_attach.reset_mock()
+                with self.subTest(
+                    "unpausing while new netvm is stopped",
+                    paused_again=paused_again,
+                ):
+                    mock_is_paused.return_value = True
+                    vm.netvm = self.netvm2
+                    mock_is_paused.return_value = False
+                    with patch(
+                        "qubes.vm.qubesvm.QubesVM.is_running",
+                        lambda x: x is not self.netvm2,
+                    ):
+                        self.loop.run_until_complete(
+                            vm.fire_event_async("domain-unpaused")
+                        )
+                    self.assertEqual(
+                        vm.features.get("deferred-netvm-original", None), ""
+                    )
+                    mock_detach.assert_called_once()
+                    mock_attach.assert_not_called()
+                    mock_is_paused.return_value = paused_again
+                    self.loop.run_until_complete(
+                        self.netvm2.on_domain_started_net("domain-start")
+                    )
+                    if paused_again:
+                        mock_attach.assert_not_called()
+                    else:
+                        mock_attach.assert_called_once()
+                    mock_is_paused.return_value = False
+                    self.loop.run_until_complete(
+                        vm.fire_event_async("domain-unpaused")
+                    )
+                    self.assertEqual(
+                        vm.features.get("deferred-netvm-original", None), None
+                    )
+                    mock_attach.assert_called_once()
 
     def test_150_ip(self):
         vm = self.get_vm()

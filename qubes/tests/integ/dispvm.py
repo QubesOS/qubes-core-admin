@@ -1828,6 +1828,71 @@ class TC_21_DispVM_Preload(DispVMHelpersMixin, qubes.tests.SystemTestCase):
         await self.wait_preload(preload_max)
         self.log.info("end")
 
+    def test_022_preload_switch_netvm(self):
+        """Test using a preloaded disposable that had its netvm switched."""
+        self.loop.run_until_complete(self._test_022_preload_switch_netvm())
+
+    async def _test_022_preload_switch_netvm(self):
+        self.log.info("start")
+        netvm, netvm_alt = [
+            self.app.add_new_vm(
+                qubes.vm.appvm.AppVM,
+                name=self.make_vm_name(name),
+                label="red",
+                provides_network=True,
+                netvm=None,
+            )
+            for name in ("netvm", "netvm-alt")
+        ]
+        for qube in (netvm, netvm_alt):
+            await qube.create_on_disk()
+        await asyncio.gather(self.start_vm(netvm), self.start_vm(netvm_alt))
+        self.disp_base.netvm = netvm
+        preload_max = 1
+        self.disp_base.features["preload-dispvm-max"] = str(preload_max)
+        await self.wait_preload(preload_max)
+        preload_dispvm = self.disp_base.get_feat_preload()
+        dispvm = self.app.domains[preload_dispvm[0]]
+        self.assertTrue(dispvm.is_paused())
+
+        self.log.info("switch netvm of the paused preloaded disposable")
+        # The disposable template must follow afterwards, else the preloaded
+        # disposable is outdated and discarded instead of being used.
+        dispvm.netvm = netvm_alt
+        self.disp_base.netvm = netvm_alt
+        self.assertEqual(
+            dispvm.features.get("deferred-netvm-original"), netvm.name
+        )
+        dispvm.add_handler("property-pre-set:netvm", self._test_event_handler)
+
+        self.log.info("use the preloaded disposable")
+        used = await asyncio.wait_for(
+            qubes.vm.dispvm.DispVM.from_appvm(self.disp_base), 30
+        )
+        self.assertIn(used.name, preload_dispvm)
+        self.assertEqual(used.netvm, netvm_alt)
+        self.assertIsNone(used.features.get("deferred-netvm-original"))
+        # The unpause event and the use of the preload both try to apply the
+        # deferred netvm, but it must be applied only once.
+        self.assertEqual(
+            self._test_event_was_handled(used.name, "property-pre-set:netvm"), 1
+        )
+        # qubes.WaitForNetworkUplink returns at once if the guest has no
+        # interface yet, so wait for the route instead of reading it once.
+        gateway = netvm_alt.gateway
+        stdout, _ = await asyncio.wait_for(
+            used.run_for_stdio(
+                "for i in $(seq 10); do ip -4 route show default | "
+                f"grep -q '^default via {gateway} ' && break; sleep 1; done; "
+                "ip -4 route show default | cut -d' ' -f3",
+                user="root",
+            ),
+            30,
+        )
+        self.assertEqual(stdout.decode().split(), [str(gateway)])
+        await used.cleanup()
+        self.log.info("end")
+
 
 def create_testcases_for_templates():
     return qubes.tests.create_testcases_for_templates(
